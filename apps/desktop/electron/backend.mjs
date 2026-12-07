@@ -114,14 +114,26 @@ function inteiro(valor, minimo, maximo, padrao) {
 /**
  * @param {{coreApi: string, mcp: string, agente: string}} enderecos
  * @param {typeof fetch} buscarNaRede
- * @param {{coreApi?: string | null}} tokens token de administração do core-api (ADR 0011)
+ * @param {{coreApi?: string | null, agente?: string | null}} tokens o de administração do
+ *   core-api e o das rotas da equipe no serviço do agente (ADR 0011)
  */
 export function criarBackend(enderecos, buscarNaRede = fetch, tokens = {}) {
-  async function pedir(base, caminho, opcoes = {}) {
+  // Cada token só acompanha os pedidos ao seu serviço, escolhido pelo nome e não pelo endereço:
+  // se alguém configurar dois serviços no mesmo endereço, um token não vai para o outro.
+  const EXIGIDOS = {
+    coreApi: { valor: tokens.coreApi, variavel: 'CORE_API_TOKEN_ADMIN' },
+    agente: { valor: tokens.agente, variavel: 'AGENT_TOKEN' },
+  };
+
+  /** @param {'coreApi' | 'mcp' | 'agente'} servico */
+  async function pedir(servico, caminho, opcoes = {}) {
+    if (!SERVICOS.includes(servico)) throw new ErroBackend('erro', 'Serviço desconhecido.');
+    const base = enderecos[servico];
+    const exigido = EXIGIDOS[servico];
     const cabecalhos = { accept: 'application/json', ...opcoes.headers };
-    // O token só acompanha os pedidos ao core-api. /health não exige, então não leva.
-    if (base === enderecos.coreApi && caminho !== '/health') {
-      const token = validarToken(tokens.coreApi);
+    // /health não exige, então não leva.
+    if (exigido && caminho !== '/health') {
+      const token = validarToken(exigido.valor);
       if (!token) {
         throw new ErroBackend(
           'recusado',
@@ -167,7 +179,7 @@ export function criarBackend(enderecos, buscarNaRede = fetch, tokens = {}) {
     if (resposta.status === 401) {
       throw new ErroBackend(
         'recusado',
-        'O servidor não aceitou o token deste aplicativo. Confira CORE_API_TOKEN_ADMIN no .env do projeto e abra o aplicativo de novo.',
+        `O servidor não aceitou o token deste aplicativo. Confira ${exigido?.variavel ?? 'o token'} no .env do projeto e abra o aplicativo de novo.`,
       );
     }
     if (resposta.status >= 400 && resposta.status < 500) {
@@ -184,26 +196,26 @@ export function criarBackend(enderecos, buscarNaRede = fetch, tokens = {}) {
 
   return {
     async saude() {
-      const ver = async (base) => {
+      const ver = async (servico) => {
         try {
-          await pedir(base, '/health', { tempoLimite: 4000 });
+          await pedir(servico, '/health', { tempoLimite: 4000 });
           return 'no_ar';
         } catch {
           return 'fora_do_ar';
         }
       };
-      const [coreApi, mcp, agente] = await Promise.all(SERVICOS.map((nome) => ver(enderecos[nome])));
+      const [coreApi, mcp, agente] = await Promise.all(SERVICOS.map((nome) => ver(nome)));
       return { coreApi, mcp, agente };
     },
 
     async listarDocumentos() {
-      const dados = await pedir(enderecos.coreApi, '/documentos', { planejado: true });
+      const dados = await pedir('coreApi', '/documentos', { planejado: true });
       return Array.isArray(dados?.documentos) ? dados.documentos : [];
     },
 
     async enviarDocumento(novo) {
       return pedir(
-        enderecos.coreApi,
+        'coreApi',
         '/documentos',
         json({
           nome: texto(novo?.nome, 'nome', LIMITE_NOME),
@@ -226,7 +238,7 @@ export function criarBackend(enderecos, buscarNaRede = fetch, tokens = {}) {
         nome: texto(novo?.nome, 'nome', LIMITE_NOME),
         visibilidade: visibilidade(novo?.visibilidade),
       });
-      return pedir(enderecos.coreApi, `/documentos/arquivo?${parametros}`, {
+      return pedir('coreApi', `/documentos/arquivo?${parametros}`, {
         method: 'POST',
         headers: { 'content-type': 'application/octet-stream' },
         body: bytes,
@@ -235,7 +247,7 @@ export function criarBackend(enderecos, buscarNaRede = fetch, tokens = {}) {
     },
 
     async excluirDocumento(id) {
-      await pedir(enderecos.coreApi, `/documentos/${identificador(id)}`, {
+      await pedir('coreApi', `/documentos/${identificador(id)}`, {
         method: 'DELETE',
         planejado: true,
       });
@@ -243,7 +255,7 @@ export function criarBackend(enderecos, buscarNaRede = fetch, tokens = {}) {
     },
 
     async alterarVisibilidade(pedido) {
-      return pedir(enderecos.coreApi, `/documentos/${identificador(pedido?.id)}`, {
+      return pedir('coreApi', `/documentos/${identificador(pedido?.id)}`, {
         ...json({ visibilidade: visibilidade(pedido?.visibilidade) }),
         method: 'PATCH',
         planejado: true,
@@ -251,7 +263,7 @@ export function criarBackend(enderecos, buscarNaRede = fetch, tokens = {}) {
     },
 
     async detalharDocumento(id) {
-      return pedir(enderecos.coreApi, `/documentos/${identificador(id)}`, { planejado: true });
+      return pedir('coreApi', `/documentos/${identificador(id)}`, { planejado: true });
     },
 
     async buscar(pedido) {
@@ -263,36 +275,36 @@ export function criarBackend(enderecos, buscarNaRede = fetch, tokens = {}) {
         visibilidade: visibilidade(pedido?.visibilidade),
         modo,
       });
-      const dados = await pedir(enderecos.coreApi, `/busca?${parametros}`);
+      const dados = await pedir('coreApi', `/busca?${parametros}`);
       return Array.isArray(dados?.resultados) ? dados.resultados : [];
     },
 
     async perguntarAoAtendente(pedido) {
-      return pedir(enderecos.agente, '/perguntas', {
+      return pedir('agente', '/perguntas', {
         ...json({ pergunta: texto(pedido?.pergunta, 'pergunta', LIMITE_PERGUNTA) }),
         planejado: true,
       });
     },
 
     async listarConversas() {
-      const dados = await pedir(enderecos.agente, '/conversas', { planejado: true });
+      const dados = await pedir('agente', '/conversas', { planejado: true });
       return Array.isArray(dados?.conversas) ? dados.conversas : [];
     },
 
     async detalharConversa(id) {
-      return pedir(enderecos.agente, `/conversas/${identificador(id, 'conversa')}`, { planejado: true });
+      return pedir('agente', `/conversas/${identificador(id, 'conversa')}`, { planejado: true });
     },
 
     async enviarMensagem(pedido) {
       const id = identificador(pedido?.id, 'conversa');
-      return pedir(enderecos.agente, `/conversas/${id}/mensagens`, {
+      return pedir('agente', `/conversas/${id}/mensagens`, {
         ...json({ texto: mensagem(pedido?.texto) }),
         planejado: true,
       });
     },
 
     async devolverConversa(id) {
-      return pedir(enderecos.agente, `/conversas/${identificador(id, 'conversa')}/devolver`, {
+      return pedir('agente', `/conversas/${identificador(id, 'conversa')}/devolver`, {
         ...json({}),
         planejado: true,
       });
@@ -300,7 +312,7 @@ export function criarBackend(enderecos, buscarNaRede = fetch, tokens = {}) {
 
     /** Pedido de eliminação de dados do cliente: apaga a conversa e as mensagens. */
     async excluirConversa(id) {
-      await pedir(enderecos.agente, `/conversas/${identificador(id, 'conversa')}`, {
+      await pedir('agente', `/conversas/${identificador(id, 'conversa')}`, {
         method: 'DELETE',
         planejado: true,
       });
@@ -308,12 +320,12 @@ export function criarBackend(enderecos, buscarNaRede = fetch, tokens = {}) {
     },
 
     async avaliacao() {
-      return pedir(enderecos.coreApi, '/avaliacao', { planejado: true });
+      return pedir('coreApi', '/avaliacao', { planejado: true });
     },
 
     /** Roda de novo o último conjunto de perguntas contra o acervo de agora. */
     async rodarAvaliacao() {
-      return pedir(enderecos.coreApi, '/avaliacao/execucoes', { ...json({}), planejado: true });
+      return pedir('coreApi', '/avaliacao/execucoes', { ...json({}), planejado: true });
     },
   };
 }
