@@ -1,4 +1,4 @@
-// Cliente HTTP do core-api, usado só pelo processo principal.
+// Cliente HTTP dos serviços, usado só pelo processo principal.
 // A tela (renderer) nunca fala com a rede: ela pede por IPC e este módulo valida tudo de novo,
 // porque o que chega do renderer é tratado como entrada não confiável.
 
@@ -12,6 +12,8 @@ const VISIBILIDADES = new Set(['publico', 'interno']);
 const MODOS = new Set(['semantica', 'hibrida', 'palavras']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HOSTS_LOCAIS = new Set(['localhost', '127.0.0.1', '[::1]']);
+// Como os serviços exigem: 32 ou mais caracteres visíveis, sem espaço. Nada que quebre um cabeçalho.
+const TOKEN = /^[\x21-\x7e]{32,512}$/;
 
 export const ENDERECOS_PADRAO = Object.freeze({
   coreApi: 'http://localhost:8000',
@@ -29,9 +31,25 @@ export class ErroBackend extends Error {
   }
 }
 
+/** Devolve o token se ele tem o formato que os serviços aceitam; senão, null. */
+export function validarToken(valor) {
+  return typeof valor === 'string' && TOKEN.test(valor) ? valor : null;
+}
+
+/** Lê uma única variável de um texto de .env (linhas CHAVE=valor). O resto do arquivo é ignorado. */
+export function lerDoEnv(texto, chave) {
+  if (typeof texto !== 'string') return null;
+  for (const linha of texto.split(/\r?\n/)) {
+    const igual = linha.indexOf('=');
+    if (igual < 0 || linha.slice(0, igual).trim() !== chave) continue;
+    return linha.slice(igual + 1).trim().replace(/^["']|["']$/g, '');
+  }
+  return null;
+}
+
 /**
  * Aceita só http(s), sem usuário/senha na URL. HTTP sem TLS só para a própria máquina:
- * os serviços ainda não têm autenticação e os documentos trafegariam abertos na rede.
+ * o token e os documentos trafegariam abertos na rede.
  */
 export function validarEndereco(valor) {
   if (typeof valor !== 'string' || valor.length > 300) {
@@ -93,16 +111,32 @@ function inteiro(valor, minimo, maximo, padrao) {
   return valor;
 }
 
-/** @param {{coreApi: string, mcp: string, agente: string}} enderecos @param {typeof fetch} buscarNaRede */
-export function criarBackend(enderecos, buscarNaRede = fetch) {
+/**
+ * @param {{coreApi: string, mcp: string, agente: string}} enderecos
+ * @param {typeof fetch} buscarNaRede
+ * @param {{coreApi?: string | null}} tokens token de administração do core-api (ADR 0011)
+ */
+export function criarBackend(enderecos, buscarNaRede = fetch, tokens = {}) {
   async function pedir(base, caminho, opcoes = {}) {
+    const cabecalhos = { accept: 'application/json', ...opcoes.headers };
+    // O token só acompanha os pedidos ao core-api. /health não exige, então não leva.
+    if (base === enderecos.coreApi && caminho !== '/health') {
+      const token = validarToken(tokens.coreApi);
+      if (!token) {
+        throw new ErroBackend(
+          'recusado',
+          'Falta o token do servidor. Na pasta do projeto, rode "python infra/gerar_tokens.py" e abra o aplicativo de novo.',
+        );
+      }
+      cabecalhos.authorization = `Bearer ${token}`;
+    }
     let resposta;
     try {
       resposta = await buscarNaRede(new URL(caminho, base), {
         ...opcoes,
-        redirect: 'error', // um servidor não pode nos mandar para outro endereço
+        redirect: 'error', // um servidor não pode nos mandar para outro endereço (nem levar o token)
         signal: AbortSignal.timeout(opcoes.tempoLimite ?? TEMPO_LIMITE_MS),
-        headers: { accept: 'application/json', ...opcoes.headers },
+        headers: cabecalhos,
       });
     } catch {
       throw new ErroBackend('fora_do_ar', 'Não consegui falar com o servidor. Ele está no ar?');
@@ -129,6 +163,12 @@ export function criarBackend(enderecos, buscarNaRede = fetch) {
     // 502 do agente: o WhatsApp recusou o envio e o detail diz por quê (por exemplo, passou de 24h).
     if (resposta.status === 502 && detalhe) {
       throw new ErroBackend('recusado', detalhe);
+    }
+    if (resposta.status === 401) {
+      throw new ErroBackend(
+        'recusado',
+        'O servidor não aceitou o token deste aplicativo. Confira CORE_API_TOKEN_ADMIN no .env do projeto e abra o aplicativo de novo.',
+      );
     }
     if (resposta.status >= 400 && resposta.status < 500) {
       throw new ErroBackend('recusado', detalhe ?? `O servidor recusou o pedido (HTTP ${resposta.status}).`);
