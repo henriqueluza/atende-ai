@@ -99,4 +99,60 @@ describe('backend', () => {
     const lista = redeFalsa(200, { documentos: [{ id: ID }] });
     expect(await lista.backend.listarDocumentos()).toEqual([{ id: ID }]);
   });
+
+  describe('conversas (serviço do atendente)', () => {
+    const CONVERSA = '00000000-0000-4000-9000-000000000001';
+
+    it('lê pelo serviço do atendente, não pelo núcleo', async () => {
+      const lista = redeFalsa(200, { conversas: [{ id: CONVERSA }] });
+      expect(await lista.backend.listarConversas()).toEqual([{ id: CONVERSA }]);
+      await lista.backend.detalharConversa(CONVERSA);
+      expect(lista.chamadas.map((c) => [c.metodo, c.url])).toEqual([
+        ['GET', 'http://localhost:8002/conversas'],
+        ['GET', `http://localhost:8002/conversas/${CONVERSA}`],
+      ]);
+    });
+
+    it('envia, devolve e apaga na rota e com o método do contrato', async () => {
+      const envio = redeFalsa(201, { autor: 'humano', texto: 'Oi', criada_em: '2026-11-27T10:00:00Z', fontes: [] });
+      await envio.backend.enviarMensagem({ id: CONVERSA, texto: 'Oi\nTudo bem?' });
+      expect(envio.chamadas[0]).toMatchObject({ url: `http://localhost:8002/conversas/${CONVERSA}/mensagens`, metodo: 'POST' });
+      expect(JSON.parse(envio.chamadas[0].corpo!)).toEqual({ texto: 'Oi\nTudo bem?' });
+      const devolucao = redeFalsa(200, { id: CONVERSA });
+      await devolucao.backend.devolverConversa(CONVERSA);
+      expect(devolucao.chamadas[0]).toMatchObject({ url: `http://localhost:8002/conversas/${CONVERSA}/devolver`, metodo: 'POST' });
+      const exclusao = redeFalsa(204, null);
+      expect(await exclusao.backend.excluirConversa(CONVERSA)).toBeNull();
+      expect(exclusao.chamadas[0]).toMatchObject({ url: `http://localhost:8002/conversas/${CONVERSA}`, metodo: 'DELETE' });
+    });
+
+    it('não chega à rede com id ou mensagem inválidos', async () => {
+      const { backend, chamadas } = redeFalsa(200, {});
+      for (const ruim of ['../documentos', 'abc', `${CONVERSA}/devolver`, 7, undefined]) {
+        await expect(backend.detalharConversa(ruim)).rejects.toMatchObject({ tipo: 'invalido' });
+        await expect(backend.excluirConversa(ruim)).rejects.toMatchObject({ tipo: 'invalido' });
+        await expect(backend.devolverConversa(ruim)).rejects.toMatchObject({ tipo: 'invalido' });
+      }
+      for (const texto of ['', '   \n', 'x'.repeat(4097), 42, undefined]) {
+        await expect(backend.enviarMensagem({ id: CONVERSA, texto })).rejects.toMatchObject({ tipo: 'invalido' });
+      }
+      expect(chamadas).toEqual([]);
+    });
+
+    it('conta caracteres como o servidor: 4096 emojis passam, 4097 não', async () => {
+      const { backend, chamadas } = redeFalsa(201, {});
+      await backend.enviarMensagem({ id: CONVERSA, texto: '😀'.repeat(4096) });
+      await expect(backend.enviarMensagem({ id: CONVERSA, texto: '😀'.repeat(4097) })).rejects.toMatchObject({ tipo: 'invalido' });
+      expect(chamadas).toHaveLength(1);
+    });
+
+    it('mostra o motivo quando o WhatsApp recusa (502), o 503 e a conversa que não existe', async () => {
+      const motivo = 'O WhatsApp recusou: passaram 24 horas desde a última mensagem do cliente.';
+      await expect(redeFalsa(502, { detail: motivo }).backend.enviarMensagem({ id: CONVERSA, texto: 'Oi' })).rejects.toMatchObject({ tipo: 'recusado', message: motivo });
+      await expect(redeFalsa(502, {}).backend.enviarMensagem({ id: CONVERSA, texto: 'Oi' })).rejects.toMatchObject({ tipo: 'erro' });
+      await expect(redeFalsa(503, { detail: 'Banco indisponível.' }).backend.listarConversas()).rejects.toMatchObject({ tipo: 'fora_do_ar', message: 'Banco indisponível.' });
+      await expect(redeFalsa(404, { detail: 'Conversa não encontrada.' }).backend.detalharConversa(CONVERSA)).rejects.toMatchObject({ tipo: 'recusado', message: 'Conversa não encontrada.' });
+      await expect(redeFalsa(404, { detail: 'Not Found' }).backend.listarConversas()).rejects.toMatchObject({ tipo: 'nao_disponivel' });
+    });
+  });
 });

@@ -92,6 +92,35 @@ export interface Avaliacao {
   k: number;
 }
 
+export type SituacaoDaConversa = 'com_agente' | 'aguardando_humano' | 'com_humano';
+/** cliente (WhatsApp), agente (atendente virtual), humano (equipe) e sistema (avisos automáticos). */
+export type AutorDaMensagem = 'cliente' | 'agente' | 'humano' | 'sistema';
+
+export interface MensagemDaConversa {
+  autor: AutorDaMensagem;
+  /** Texto de terceiros: sempre mostrado como texto puro. */
+  texto: string;
+  criadaEm: string;
+  /** Trechos que sustentam a resposta; só vem nas mensagens do atendente virtual. */
+  fontes: ResultadoDeBusca[];
+}
+
+/** Item da lista de conversas. O telefone chega mascarado (LGPD): o número inteiro não existe aqui. */
+export interface ResumoDaConversa {
+  id: string;
+  telefone: string;
+  situacao: SituacaoDaConversa;
+  criadaEm: string;
+  atualizadaEm: string;
+  mensagens: number;
+  ultimaMensagem: { autor: AutorDaMensagem; texto: string; criadaEm: string } | null;
+}
+
+export interface Conversa extends Omit<ResumoDaConversa, 'mensagens' | 'ultimaMensagem'> {
+  /** Em ordem cronológica. */
+  mensagens: MensagemDaConversa[];
+}
+
 export interface Saude {
   coreApi: EstadoServico;
   mcp: EstadoServico;
@@ -124,6 +153,15 @@ export interface Servidor {
   detalharDocumento(id: string): Promise<DetalheDoDocumento>;
   buscar(pedido: PedidoDeBusca): Promise<ResultadoDeBusca[]>;
   perguntarAoAtendente(pergunta: string): Promise<RespostaDoAtendente>;
+  /** Já vem ordenada: as que aguardam uma pessoa primeiro, depois as mais recentes. */
+  listarConversas(): Promise<ResumoDaConversa[]>;
+  detalharConversa(id: string): Promise<Conversa>;
+  /** Responde como pessoa da equipe; a conversa passa a "com a equipe". */
+  enviarMensagem(id: string, texto: string): Promise<MensagemDaConversa>;
+  /** Devolve a conversa ao atendente virtual. */
+  devolverConversa(id: string): Promise<ResumoDaConversa>;
+  /** Apaga a conversa e todas as mensagens. Irreversível. */
+  excluirConversa(id: string): Promise<void>;
   avaliacao(): Promise<Avaliacao>;
   /** Repete o último conjunto de perguntas contra o acervo de agora. */
   rodarAvaliacao(): Promise<void>;

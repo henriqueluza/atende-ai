@@ -2,7 +2,12 @@
 import { ehTexto, formatoDe } from './formatos';
 import {
   ErroDoServidor,
+  type AutorDaMensagem,
   type Avaliacao,
+  type Conversa,
+  type MensagemDaConversa,
+  type ResumoDaConversa,
+  type SituacaoDaConversa,
   type DetalheDoDocumento,
   type Enderecos,
   type Documento,
@@ -62,6 +67,45 @@ function lerResultados(bruto: unknown): ResultadoDeBusca[] {
       : [];
   });
 }
+
+const AUTORES: AutorDaMensagem[] = ['cliente', 'agente', 'humano', 'sistema'];
+const SITUACOES_DA_CONVERSA: SituacaoDaConversa[] = ['com_agente', 'aguardando_humano', 'com_humano'];
+
+const objeto = (bruto: unknown) => (typeof bruto === 'object' && bruto !== null ? (bruto as Record<string, unknown>) : null);
+
+export function lerMensagem(bruto: unknown): MensagemDaConversa | null {
+  const m = objeto(bruto);
+  if (!m || typeof m.texto !== 'string' || typeof m.criada_em !== 'string') return null;
+  if (!AUTORES.includes(m.autor as AutorDaMensagem)) return null;
+  return { autor: m.autor as AutorDaMensagem, texto: m.texto, criadaEm: m.criada_em, fontes: lerResultados(m.fontes) };
+}
+
+export function lerResumoDaConversa(bruto: unknown): ResumoDaConversa | null {
+  const c = objeto(bruto);
+  if (!c || typeof c.id !== 'string' || typeof c.telefone !== 'string') return null;
+  if (!SITUACOES_DA_CONVERSA.includes(c.situacao as SituacaoDaConversa)) return null;
+  if (typeof c.criada_em !== 'string' || typeof c.atualizada_em !== 'string') return null;
+  const ultima = lerMensagem({ fontes: [], ...objeto(c.ultima_mensagem) });
+  return {
+    id: c.id,
+    telefone: c.telefone,
+    situacao: c.situacao as SituacaoDaConversa,
+    criadaEm: c.criada_em,
+    atualizadaEm: c.atualizada_em,
+    mensagens: typeof c.mensagens === 'number' ? c.mensagens : 0,
+    ultimaMensagem: ultima && { autor: ultima.autor, texto: ultima.texto, criadaEm: ultima.criadaEm },
+  };
+}
+
+export function lerConversa(bruto: unknown): Conversa | null {
+  const c = objeto(bruto);
+  const resumo = lerResumoDaConversa({ ...c, mensagens: 0 });
+  if (!c || !resumo || !Array.isArray(c.mensagens)) return null;
+  const { mensagens: _contagem, ultimaMensagem: _ultima, ...base } = resumo;
+  return { ...base, mensagens: c.mensagens.flatMap((m) => lerMensagem(m) ?? []) };
+}
+
+const foraDoContrato = () => new ErroDoServidor('erro', 'O servidor respondeu fora do contrato.');
 
 export function criarServidorReal(ponte: Ponte): Servidor {
   const chamar = async <T>(metodo: string, argumento?: unknown) =>
@@ -126,6 +170,33 @@ export function criarServidorReal(ponte: Ponte): Servidor {
       const fontes = lerResultados(bruto.fontes);
       const respondeu = typeof bruto.respondeu === 'boolean' ? bruto.respondeu : fontes.length > 0;
       return { texto: bruto.texto, fontes, respondeu } satisfies RespostaDoAtendente;
+    },
+
+    async listarConversas() {
+      const lista = await chamar<unknown[]>('listarConversas');
+      return lista.flatMap((item) => lerResumoDaConversa(item) ?? []);
+    },
+
+    async detalharConversa(id) {
+      const conversa = lerConversa(await chamar('detalharConversa', id));
+      if (!conversa) throw foraDoContrato();
+      return conversa;
+    },
+
+    async enviarMensagem(id, texto) {
+      const criada = lerMensagem(await chamar('enviarMensagem', { id, texto }));
+      if (!criada) throw foraDoContrato();
+      return criada;
+    },
+
+    async devolverConversa(id) {
+      const resumo = lerResumoDaConversa(await chamar('devolverConversa', id));
+      if (!resumo) throw foraDoContrato();
+      return resumo;
+    },
+
+    async excluirConversa(id) {
+      await chamar('excluirConversa', id);
     },
 
     async avaliacao() {

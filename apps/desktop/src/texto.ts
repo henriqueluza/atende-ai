@@ -47,3 +47,27 @@ export function partesDoTrecho(texto: string): { titulo: string | null; corpo: s
   if (!resto.length || primeira.length > 80) return { titulo: null, corpo: texto };
   return { titulo: primeira.replace(/^#+\s*/, ''), corpo: resto.join('\n').trim() };
 }
+
+/** "14:05" */
+export function horaDe(iso: string): string {
+  const data = new Date(iso);
+  return Number.isNaN(data.getTime()) ? '–' : hora.format(data);
+}
+
+/** "Hoje", "Ontem" ou "14 de nov.": o rótulo do dia nos separadores da conversa. */
+export function diaDe(iso: string, agora = new Date()): string {
+  const data = new Date(iso);
+  if (Number.isNaN(data.getTime())) return '–';
+  if (mesmoDia(data, agora)) return 'Hoje';
+  const ontem = new Date(agora);
+  ontem.setDate(agora.getDate() - 1);
+  if (mesmoDia(data, ontem)) return 'Ontem';
+  return data.getFullYear() === agora.getFullYear() ? diaMes.format(data) : diaMesAno.format(data);
+}
+
+/** Na lista: hora se for de hoje, senão o dia. */
+export function quandoCurto(iso: string, agora = new Date()): string {
+  const data = new Date(iso);
+  if (Number.isNaN(data.getTime())) return '–';
+  return mesmoDia(data, agora) ? hora.format(data) : diaDe(iso, agora);
+}
