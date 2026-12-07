@@ -1,4 +1,5 @@
-from mcp_server.main import criar_app
+import pytest
+from mcp_server.main import cliente_do_core_api, criar_app
 from starlette.testclient import TestClient
 
 
@@ -21,3 +22,23 @@ def test_so_atende_host_conhecido():
 
     assert aceito.status_code == 200
     assert recusado.status_code == 421
+
+
+def test_chama_o_core_api_com_o_token_de_busca():
+    token = "t" * 40
+
+    cliente = cliente_do_core_api({"CORE_API_TOKEN_BUSCA": token, "CORE_API_URL": "http://nucleo"})
+
+    assert cliente.headers["authorization"] == f"Bearer {token}"
+    assert cliente.base_url == "http://nucleo"
+
+
+@pytest.mark.parametrize("token", ["", "curto", "t" * 31 + " ", "ç" * 40, "t" * 39 + "\n"])
+def test_sem_token_de_busca_valido_o_servidor_nao_sobe(token, monkeypatch):
+    with pytest.raises(RuntimeError) as erro:
+        cliente_do_core_api({"CORE_API_TOKEN_BUSCA": token})
+    assert token.strip() == "" or token not in str(erro.value)
+
+    monkeypatch.setenv("CORE_API_TOKEN_BUSCA", token)
+    with pytest.raises(RuntimeError, match="CORE_API_TOKEN_BUSCA"):
+        criar_app()

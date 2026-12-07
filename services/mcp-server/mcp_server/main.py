@@ -5,6 +5,7 @@ As ferramentas ficam em /mcp. O contrato delas está em services/mcp-server/READ
 
 import logging
 import os
+from collections.abc import Mapping
 from typing import Annotated
 
 import httpx
@@ -69,10 +70,29 @@ def criar_servidor(core_api: httpx.AsyncClient) -> MCPServer:
     return servidor
 
 
-def criar_app() -> Starlette:
-    core_api = httpx.AsyncClient(
-        base_url=os.environ.get("CORE_API_URL") or "http://localhost:8000", timeout=10
+def cliente_do_core_api(ambiente: Mapping[str, str] | None = None) -> httpx.AsyncClient:
+    """Cliente HTTP do núcleo, já com o token de busca. Sem o token o servidor não sobe.
+
+    É o token que só permite buscar no conteúdo público (ADR 0011). O de administração não
+    deve ser entregue a este serviço: é por aqui que o atendente chega ao acervo.
+    """
+    ambiente = os.environ if ambiente is None else ambiente
+    token = ambiente.get("CORE_API_TOKEN_BUSCA") or ""
+    simples = token.isascii() and token.isprintable() and " " not in token
+    if len(token) < 32 or not simples:
+        raise RuntimeError(
+            "CORE_API_TOKEN_BUSCA precisa ter pelo menos 32 caracteres, sem espaço nem acento. "
+            "Gere os tokens com: python infra/gerar_tokens.py"
+        )
+    return httpx.AsyncClient(
+        base_url=ambiente.get("CORE_API_URL") or "http://localhost:8000",
+        timeout=10,
+        headers={"Authorization": f"Bearer {token}"},
     )
+
+
+def criar_app() -> Starlette:
+    core_api = cliente_do_core_api()
     # Só atende quem chama por um destes nomes (proteção contra DNS rebinding). "mcp-server" é
     # o nome deste serviço dentro do docker compose: é por ele que o serviço do agente chega.
     hosts = (os.environ.get("MCP_SERVER_HOSTS") or "localhost,127.0.0.1,mcp-server").split(",")
