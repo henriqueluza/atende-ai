@@ -30,8 +30,8 @@ docs/
 
 | Etapa | O que entrega | Estado |
 |---|---|---|
-| 1. Esqueleto de ponta a ponta e contrato MCP | Documento entra, é indexado, e um agente no terminal responde citando a fonte | Implementada, aguardando revisão dos PRs (#10 a #18) |
-| 2. Aprofundar o núcleo de conhecimento | PDF e OCR, pipeline de ingestão, busca híbrida, avaliação no CI, aplicativo de desktop | Implementada, aguardando revisão |
+| 1. Esqueleto de ponta a ponta e contrato MCP | Documento entra, é indexado, e um agente no terminal responde citando a fonte | Concluída, na `main` (#21) |
+| 2. Aprofundar o núcleo de conhecimento | PDF e OCR, pipeline de ingestão, busca híbrida, avaliação no CI, aplicativo de desktop | Concluída, na `main` (#27 e #33) |
 | 3. Agente no WhatsApp respondendo dúvidas | WhatsApp, histórico de conversa, transferência para humano, LGPD | Implementada com o canal falso e servidor simulado; falta ligar numa conta real da Meta |
 | 4. Ações e documentos pela conversa | Agenda e pagamento por MCP, documentos enviados pelo cliente | Não iniciada |
 
