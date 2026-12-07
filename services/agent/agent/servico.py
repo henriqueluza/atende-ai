@@ -2,8 +2,8 @@
 
 `/perguntas` é o mesmo fluxo do `ask` do terminal (busca pelo servidor MCP, só conteúdo
 público, e o LLM redige). `/conversas` é por onde a equipe acompanha o WhatsApp e assume as
-conversas transferidas. Este serviço fica preso em 127.0.0.1: quem recebe a internet é o
-webhook (agent.whatsapp).
+conversas transferidas. Tudo, menos `/health`, exige o token da equipe (ADR 0011). Este serviço
+fica preso em 127.0.0.1: quem recebe a internet é o webhook (agent.whatsapp).
 """
 
 import logging
@@ -18,6 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent.atendente import SCORE_MINIMO, Buscar, ErroDeBusca
 from agent.atendimento import Atendimento, ConversaNaoEncontrada
+from agent.autenticacao import Autenticacao, token_da_equipe
 from agent.canal import TAMANHO_MAXIMO, ErroDeCanal
 from agent.cli import buscar_no_mcp, carregar_env, escolher_llm
 from agent.config import montar_atendimento
@@ -80,16 +81,22 @@ class RespostaDaEquipe(BaseModel):
 
 
 def criar_app(
-    buscar: Buscar | None = None, llm: LLM | None = None, atendimento: Atendimento | None = None
+    buscar: Buscar | None = None,
+    llm: LLM | None = None,
+    atendimento: Atendimento | None = None,
+    token: str | None = None,
 ) -> FastAPI:
     """Sem argumentos, lê a configuração do ambiente (as mesmas variáveis do terminal)."""
     carregar_env()
+    token = token or token_da_equipe()  # sem o token da equipe o serviço não sobe
     buscar = buscar or buscar_no_mcp()  # sem o token do servidor MCP o serviço não sobe
     llm = llm or escolher_llm()  # configuração inválida impede o início
     score_minimo = float(os.environ.get("SCORE_MINIMO") or SCORE_MINIMO)
     atendimento = atendimento or montar_atendimento(buscar=buscar, llm=llm)
 
     app = FastAPI(title="atende-ai agente", lifespan=limpeza_periodica(atendimento))
+    # O último a entrar é o primeiro a rodar: confere o Host e depois o token, antes das rotas.
+    app.add_middleware(Autenticacao, token=token)
     hosts = os.environ.get("AGENT_HOSTS") or "localhost,127.0.0.1,agent"
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts.split(","))
 

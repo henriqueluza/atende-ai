@@ -30,14 +30,16 @@ SEGREDOS = ["margem de 72%", "margem de 41%", "40% de comissão", "custo de R$ 2
 
 
 class Loja:
-    def __init__(self, sistema, conversas) -> None:
+    def __init__(self, sistema, conversas, como_equipe) -> None:
         self.canal = CanalFalso()
         atendimento = Atendimento(
             conversas, self.canal, sistema.buscar, LLMFalso(), Regras(limite_por_minuto=50)
         )
         self.webhook = TestClient(criar_webhook(atendimento, WHATSAPP))
         self.equipe = TestClient(
-            criar_servico(sistema.buscar, LLMFalso(), atendimento), base_url="http://localhost"
+            criar_servico(sistema.buscar, LLMFalso(), atendimento),
+            base_url="http://localhost",
+            headers=como_equipe,
         )
         self._numero = 0
 
@@ -62,7 +64,7 @@ class Loja:
 
 
 @pytest.fixture
-def loja(sistema, request) -> Loja:
+def loja(sistema, request, como_equipe) -> Loja:
     """As conversas ficam no mesmo tipo de armazenamento do acervo (memória ou Postgres)."""
     if "postgres" in request.node.name:
         conversas = ConversasPostgres(request.getfixturevalue("url_postgres_limpo"))
@@ -72,7 +74,7 @@ def loja(sistema, request) -> Loja:
         conversas = ConversasMemoria()
     ingerir(EXEMPLOS / "faq-salao.md", "publico", sistema.core_api)
     ingerir(EXEMPLOS / "custos-internos.md", "interno", sistema.core_api)
-    return Loja(sistema, conversas)
+    return Loja(sistema, conversas, como_equipe)
 
 
 def test_cliente_pergunta_pede_uma_pessoa_a_equipe_responde_e_devolve(loja):

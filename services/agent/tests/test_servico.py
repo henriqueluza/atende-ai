@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from agent.atendente import ErroDeBusca
 from agent.llm import SEM_RESPOSTA, ErroDoLLM, Fonte, LLMFalso
@@ -10,8 +12,14 @@ FONTES = [
 ]
 
 
+def _da_equipe() -> dict[str, str]:
+    """O cabeçalho de quem usa as rotas da equipe (o token vem do ambiente de teste)."""
+    return {"Authorization": f"Bearer {os.environ['AGENT_TOKEN']}"}
+
+
 def _api(buscar, llm=None, monkeypatch=None):
-    return TestClient(criar_app(buscar, llm or LLMFalso()), base_url="http://localhost")
+    app = criar_app(buscar, llm or LLMFalso())
+    return TestClient(app, base_url="http://localhost", headers=_da_equipe())
 
 
 async def _encontra(pergunta, k):
@@ -87,7 +95,8 @@ def _com_conversa(canal=None):
     for numero, texto in enumerate(["Que horas abrem?", "atendente"]):
         recebida = Recebida(f"wamid.{numero}", "5511999991234", texto)
         anyio.run(atendimento.receber, recebida)
-    api = TestClient(criar_app(_encontra, LLMFalso(), atendimento), base_url="http://localhost")
+    app = criar_app(_encontra, LLMFalso(), atendimento)
+    api = TestClient(app, base_url="http://localhost", headers=_da_equipe())
     [conversa] = api.get("/conversas").json()["conversas"]
     return api, conversa, canal
 
