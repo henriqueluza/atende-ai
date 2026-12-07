@@ -3,6 +3,7 @@
 python -m agent.cli ingest exemplos/faq-salao.md --visibilidade publico
 python -m agent.cli ask "Qual o horário de funcionamento?"
 python -m agent.cli avaliar ml/avaliacao/perguntas.jsonl --nota "Busca híbrida"
+python -m agent.cli conversar        # o atendimento do WhatsApp, simulado no terminal
 """
 
 import argparse
@@ -26,6 +27,8 @@ def main(argumentos: list[str] | None = None) -> int:
             print(ingerir(Path(opcoes.arquivo), opcoes.visibilidade, _core_api()))
         elif opcoes.comando == "avaliar":
             print(avaliar(Path(opcoes.arquivo), opcoes.versao, opcoes.nota, _core_api()))
+        elif opcoes.comando == "conversar":
+            asyncio.run(conversar())
         else:
             buscar = busca_por_mcp(os.environ.get("MCP_SERVER_URL") or "http://localhost:8001/mcp")
             minimo = float(os.environ.get("SCORE_MINIMO") or SCORE_MINIMO)
@@ -96,6 +99,40 @@ def avaliar(arquivo: Path, versao: str, nota: str | None, core_api: httpx.Client
     )
 
 
+async def conversar(ler=input, escrever=print) -> None:
+    """Simula no terminal uma conversa do WhatsApp: mesmo fluxo, sem enviar nada a ninguém.
+
+    Vale o aviso de privacidade, o histórico, "atendente" e "apagar meus dados". As conversas
+    ficam só na memória deste comando.
+    """
+    # Importados aqui porque estes módulos dependem deste (ErroDeUso, escolher_llm).
+    from agent.atendimento import Atendimento
+    from agent.canal import CanalFalso, Recebida
+    from agent.config import ler_regras
+    from agent.conversas_memoria import ConversasMemoria
+
+    canal = CanalFalso()
+    buscar = busca_por_mcp(os.environ.get("MCP_SERVER_URL") or "http://localhost:8001/mcp")
+    atendimento = Atendimento(
+        ConversasMemoria(), canal, buscar, escolher_llm(), ler_regras(os.environ)
+    )
+    escrever("Escreva como se fosse um cliente no WhatsApp. Linha vazia ou Ctrl+D encerra.")
+    numero = 0
+    while True:
+        try:
+            texto = ler("você> ")
+        except EOFError:
+            break
+        if not texto.strip():
+            break
+        numero += 1
+        await atendimento.receber(Recebida(f"terminal-{numero}", "5500000000000", texto))
+        if not canal.enviadas:
+            escrever("(sem resposta: a conversa está com a equipe)")
+        while canal.enviadas:
+            escrever(f"atendente> {_sem_controle(canal.enviadas.popleft()[1])}")
+
+
 def _pedir(core_api: httpx.Client, metodo: str, caminho: str, esperado: int, o_que: str, **kw):
     try:
         resposta = core_api.request(metodo, caminho, **kw)
@@ -152,6 +189,17 @@ VARIAVEIS_DO_ENV = {
     "CORE_API_URL",
     "MCP_SERVER_URL",
     "SCORE_MINIMO",
+    "DATABASE_URL",
+    "WHATSAPP_PROVIDER",
+    "WHATSAPP_NUMERO_ID",
+    "WHATSAPP_TOKEN",
+    "WHATSAPP_APP_SECRET",
+    "WHATSAPP_VERIFY_TOKEN",
+    "WHATSAPP_API_VERSAO",
+    "NEGOCIO_NOME",
+    "RETENCAO_DIAS",
+    "TRANSFERIR_APOS",
+    "LIMITE_POR_MINUTO",
 }
 
 
@@ -183,6 +231,7 @@ def _ler_argumentos(argumentos: list[str] | None) -> argparse.Namespace:
     avalia.add_argument("arquivo")
     avalia.add_argument("--versao", default="", help="identifica a execução (ex.: o commit)")
     avalia.add_argument("--nota", default=None, help="o que mudou desde a última execução")
+    comandos.add_parser("conversar", help="simula no terminal uma conversa do WhatsApp")
     ask = comandos.add_parser("ask", help="faz uma pergunta ao acervo público")
     ask.add_argument("pergunta")
     ask.add_argument(

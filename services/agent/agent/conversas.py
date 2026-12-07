@@ -1,0 +1,85 @@
+"""As conversas do WhatsApp: o que é guardado e o que um repositório precisa saber fazer.
+
+Só entra aqui o mínimo para atender: o telefone (sem ele não há como responder), o texto das
+mensagens e as fontes usadas. Ver docs/lgpd.md e o ADR 0010.
+"""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from typing import Protocol
+
+from agent.llm import Fonte
+
+
+class Situacao(StrEnum):
+    COM_AGENTE = "com_agente"  # o atendente virtual responde
+    AGUARDANDO_HUMANO = "aguardando_humano"  # transferida; ninguém da equipe respondeu ainda
+    COM_HUMANO = "com_humano"  # alguém da equipe respondeu; o virtual fica calado
+
+
+class Autor(StrEnum):
+    CLIENTE = "cliente"
+    AGENTE = "agente"  # o atendente virtual
+    HUMANO = "humano"  # alguém da equipe
+    SISTEMA = "sistema"  # avisos automáticos (privacidade, transferência); não vão ao modelo
+
+
+@dataclass(frozen=True)
+class Mensagem:
+    autor: Autor
+    texto: str
+    criada_em: datetime
+    fontes: list[Fonte] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Conversa:
+    id: str
+    telefone: str
+    situacao: Situacao
+    sem_resposta: int  # quantas vezes seguidas o atendente virtual não soube responder
+    criada_em: datetime
+    atualizada_em: datetime
+
+
+@dataclass(frozen=True)
+class Resumo:
+    """Uma linha da lista de conversas."""
+
+    conversa: Conversa
+    mensagens: int
+    ultima: Mensagem | None
+
+
+class ConversasIndisponiveis(Exception):
+    """O banco das conversas falhou. A mensagem já é própria para mostrar à pessoa."""
+
+
+class Repositorio(Protocol):
+    def abrir(self, telefone: str, agora: datetime) -> tuple[Conversa, bool]:
+        """Devolve a conversa do telefone, criando se não existir. O segundo valor diz se criou."""
+
+    def obter(self, id: str) -> Conversa | None: ...
+
+    def listar(self) -> list[Resumo]:
+        """As que aguardam uma pessoa primeiro; depois, as mais recentes."""
+
+    def mensagens(self, id: str, ultimas: int | None = None) -> list[Mensagem]:
+        """Em ordem cronológica. `ultimas` limita às mais recentes."""
+
+    def registrar(self, id: str, mensagem: Mensagem, id_externo: str | None = None) -> bool:
+        """Guarda a mensagem. Devolve False se `id_externo` já foi visto (entrega repetida)."""
+
+    def mudar(self, id: str, situacao: Situacao, sem_resposta: int) -> None: ...
+
+    def apagar(self, id: str) -> bool:
+        """Apaga a conversa e as mensagens. Devolve False se ela não existia."""
+
+    def apagar_antigas(self, antes_de: datetime) -> int:
+        """Apaga mensagens anteriores à data e conversas paradas desde antes dela."""
+
+
+def mascarar(telefone: str) -> str:
+    """Só os quatro últimos dígitos aparecem para quem administra: basta para reconhecer."""
+    return "•" * max(len(telefone) - 4, 0) + telefone[-4:]

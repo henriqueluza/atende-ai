@@ -22,5 +22,7 @@ def url_postgres_limpo():
     if not url:
         pytest.skip("defina DATABASE_URL_TESTE para rodar contra o Postgres (o CI define)")
     with psycopg.connect(url) as conexao:
-        conexao.execute("DROP TABLE IF EXISTS avaliacoes, arquivos, trechos, documentos")
+        conexao.execute(
+            "DROP TABLE IF EXISTS mensagens, conversas, avaliacoes, arquivos, trechos, documentos"
+        )
     return url

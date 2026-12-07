@@ -1,20 +1,29 @@
 """O atendente por HTTP. Rode com: uvicorn agent.servico:criar_app --factory
 
-É o mesmo fluxo do `ask` do terminal (busca pelo servidor MCP, só conteúdo público, e o LLM
-redige). Serve o aplicativo de desktop hoje e vai servir o WhatsApp na Etapa 3.
+`/perguntas` é o mesmo fluxo do `ask` do terminal (busca pelo servidor MCP, só conteúdo
+público, e o LLM redige). `/conversas` é por onde a equipe acompanha o WhatsApp e assume as
+conversas transferidas. Este serviço fica preso em 127.0.0.1: quem recebe a internet é o
+webhook (agent.whatsapp).
 """
 
 import logging
 import os
+from datetime import datetime
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent.atendente import SCORE_MINIMO, Buscar, ErroDeBusca, busca_por_mcp
+from agent.atendimento import Atendimento, ConversaNaoEncontrada
+from agent.canal import TAMANHO_MAXIMO, ErroDeCanal
 from agent.cli import carregar_env, escolher_llm
+from agent.config import montar_atendimento
+from agent.conversas import ConversasIndisponiveis, Mensagem, Resumo, mascarar
 from agent.llm import LLM, SEM_RESPOSTA, ErroDoLLM
+from agent.whatsapp import limpeza_periodica
 
 log = logging.getLogger("agent")
 
@@ -36,7 +45,43 @@ class RespostaDoAtendente(BaseModel):
     respondeu: bool  # False: o atendente disse que não encontrou a informação
 
 
-def criar_app(buscar: Buscar | None = None, llm: LLM | None = None) -> FastAPI:
+class MensagemDaConversa(BaseModel):
+    autor: str
+    texto: str
+    criada_em: datetime
+    fontes: list[FonteUsada] = []
+
+
+class ResumoDaConversa(BaseModel):
+    id: str
+    telefone: str  # sempre mascarado: só os quatro últimos dígitos
+    situacao: str
+    criada_em: datetime
+    atualizada_em: datetime
+    mensagens: int
+    ultima_mensagem: MensagemDaConversa | None
+
+
+class ListaDeConversas(BaseModel):
+    conversas: list[ResumoDaConversa]
+
+
+class ConversaInteira(BaseModel):
+    id: str
+    telefone: str
+    situacao: str
+    criada_em: datetime
+    atualizada_em: datetime
+    mensagens: list[MensagemDaConversa]
+
+
+class RespostaDaEquipe(BaseModel):
+    texto: str = Field(min_length=1, max_length=TAMANHO_MAXIMO)
+
+
+def criar_app(
+    buscar: Buscar | None = None, llm: LLM | None = None, atendimento: Atendimento | None = None
+) -> FastAPI:
     """Sem argumentos, lê a configuração do ambiente (as mesmas variáveis do terminal)."""
     carregar_env()
     buscar = buscar or busca_por_mcp(
@@ -44,8 +89,9 @@ def criar_app(buscar: Buscar | None = None, llm: LLM | None = None) -> FastAPI:
     )
     llm = llm or escolher_llm()  # configuração inválida impede o início
     score_minimo = float(os.environ.get("SCORE_MINIMO") or SCORE_MINIMO)
+    atendimento = atendimento or montar_atendimento(buscar=buscar, llm=llm)
 
-    app = FastAPI(title="atende-ai agente")
+    app = FastAPI(title="atende-ai agente", lifespan=limpeza_periodica(atendimento))
     hosts = os.environ.get("AGENT_HOSTS") or "localhost,127.0.0.1,agent"
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts.split(","))
 
@@ -75,4 +121,77 @@ def criar_app(buscar: Buscar | None = None, llm: LLM | None = None) -> FastAPI:
             respondeu=texto.strip() != SEM_RESPOSTA,
         )
 
+    # --- Conversas do WhatsApp, para a equipe ---
+
+    @app.exception_handler(ConversaNaoEncontrada)
+    def nao_encontrada(_: Request, __: ConversaNaoEncontrada) -> JSONResponse:
+        return JSONResponse({"detail": "Conversa não encontrada."}, status_code=404)
+
+    @app.exception_handler(ConversasIndisponiveis)
+    def indisponivel(_: Request, erro: ConversasIndisponiveis) -> JSONResponse:
+        # O detalhe fica no log. Para fora vai só uma mensagem genérica.
+        log.error("Dependência fora do ar: %s", erro)
+        return JSONResponse({"detail": "Serviço temporariamente indisponível."}, status_code=503)
+
+    @app.get("/conversas")
+    def listar_conversas() -> ListaDeConversas:
+        return ListaDeConversas(conversas=[_resumo(resumo) for resumo in atendimento.listar()])
+
+    @app.get("/conversas/{id}")
+    def ver_conversa(id: str) -> ConversaInteira:
+        conversa, mensagens = atendimento.ver(id)
+        return ConversaInteira(
+            id=conversa.id,
+            telefone=mascarar(conversa.telefone),
+            situacao=conversa.situacao.value,
+            criada_em=conversa.criada_em,
+            atualizada_em=conversa.atualizada_em,
+            mensagens=[_mensagem(mensagem) for mensagem in mensagens],
+        )
+
+    @app.post("/conversas/{id}/mensagens", status_code=201)
+    async def responder_como_equipe(id: str, resposta: RespostaDaEquipe) -> MensagemDaConversa:
+        texto = resposta.texto.strip()
+        if not texto:
+            raise HTTPException(422, "Escreva a resposta antes de enviar.")
+        try:
+            return _mensagem(await atendimento.responder_como_equipe(id, texto))
+        except ErroDeCanal as erro:
+            # A mensagem dessa exceção já é própria para mostrar e não traz segredo.
+            raise HTTPException(502, str(erro)) from None
+
+    @app.post("/conversas/{id}/devolver")
+    def devolver_ao_atendente_virtual(id: str) -> ResumoDaConversa:
+        return _resumo(atendimento.devolver(id))
+
+    @app.delete("/conversas/{id}", status_code=204)
+    def apagar_conversa(id: str) -> Response:
+        atendimento.apagar(id)
+        return Response(status_code=204)
+
     return app
+
+
+def _mensagem(mensagem: Mensagem) -> MensagemDaConversa:
+    return MensagemDaConversa(
+        autor=mensagem.autor.value,
+        texto=mensagem.texto,
+        criada_em=mensagem.criada_em,
+        fontes=[
+            FonteUsada(trecho=f.trecho, documento=f.documento, score=f.score)
+            for f in mensagem.fontes
+        ],
+    )
+
+
+def _resumo(resumo: Resumo) -> ResumoDaConversa:
+    conversa = resumo.conversa
+    return ResumoDaConversa(
+        id=conversa.id,
+        telefone=mascarar(conversa.telefone),
+        situacao=conversa.situacao.value,
+        criada_em=conversa.criada_em,
+        atualizada_em=conversa.atualizada_em,
+        mensagens=resumo.mensagens,
+        ultima_mensagem=_mensagem(resumo.ultima) if resumo.ultima else None,
+    )

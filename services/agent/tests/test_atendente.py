@@ -83,3 +83,23 @@ async def test_score_minimo_e_ajustavel_para_outros_modelos_de_embedding():
     exigente = await responder("Qual o horário?", buscar, LLMFalso(), score_minimo=0.8)
 
     assert exigente.texto == SEM_RESPOSTA
+
+
+async def test_so_pergunta_de_continuacao_e_buscada_junto_com_a_anterior():
+    from agent.llm import Fala, Fonte
+
+    buscas = []
+
+    async def buscar(pergunta, k):
+        buscas.append(pergunta)
+        achou = "abrem" in pergunta
+        return [Fonte("Abrimos das 9h às 19h.", "faq.md", 0.6)] if achou else []
+
+    conversa = [Fala("cliente", "Que horas abrem?"), Fala("atendente", "Das 9h às 19h.")]
+
+    continuacao = await responder("E no domingo?", buscar, LLMFalso(), conversa=conversa)
+    outra = await responder("Vocês vendem carro?", buscar, LLMFalso(), conversa=conversa)
+
+    assert continuacao.texto == "Abrimos das 9h às 19h. [faq.md]"
+    assert outra.texto == SEM_RESPOSTA
+    assert buscas == ["E no domingo?", "Que horas abrem? E no domingo?", "Vocês vendem carro?"]

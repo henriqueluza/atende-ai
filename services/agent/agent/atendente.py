@@ -1,11 +1,13 @@
-"""O agente da Etapa 1: busca os trechos pelo servidor MCP e pede ao LLM a resposta."""
+"""O núcleo do agente: busca os trechos pelo servidor MCP e pede ao LLM a resposta."""
 
-from collections.abc import Awaitable, Callable
+import re
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
+from anyio import to_thread
 from mcp import Client
 
-from agent.llm import LLM, SEM_RESPOSTA, Fonte
+from agent.llm import CLIENTE, LLM, SEM_RESPOSTA, Fala, Fonte
 
 # Abaixo disso o trecho quase não tem relação com a pergunta e só atrapalharia a resposta.
 # O valor foi medido com a busca híbrida e o embedder falso (python ml/avaliacao/rodar.py):
@@ -13,6 +15,12 @@ from agent.llm import LLM, SEM_RESPOSTA, Fonte
 # só 40% das perguntas fora do acervo eram recusadas. Ao trocar de modelo de embedding,
 # meça de novo e ajuste pela variável SCORE_MINIMO (ver cli.py).
 SCORE_MINIMO = 0.2
+
+# O contrato da ferramenta buscar_conhecimento não aceita pergunta maior que isso.
+PERGUNTA_MAXIMA = 500
+
+# Como uma pergunta de continuação costuma começar: "E no domingo?", "Mas e o preço?".
+_CONTINUACAO = re.compile(r"\s*(mas\s+)?e[\s,]", re.IGNORECASE)
 
 Buscar = Callable[[str, int], Awaitable[list[Fonte]]]
 
@@ -28,13 +36,32 @@ class Resposta:
 
 
 async def responder(
-    pergunta: str, buscar: Buscar, llm: LLM, k: int = 3, score_minimo: float = SCORE_MINIMO
+    pergunta: str,
+    buscar: Buscar,
+    llm: LLM,
+    k: int = 3,
+    score_minimo: float = SCORE_MINIMO,
+    conversa: Sequence[Fala] = (),
 ) -> Resposta:
-    fontes = [fonte for fonte in await buscar(pergunta, k) if fonte.score >= score_minimo]
+    """`conversa` são as falas anteriores, quando há (WhatsApp). Ver ADR 0010."""
+    fontes = await _relevantes(pergunta, buscar, k, score_minimo)
+    anterior = next((fala.texto for fala in reversed(conversa) if fala.quem == CLIENTE), None)
+    if not fontes and anterior and _CONTINUACAO.match(pergunta):
+        # "E aos sábados?" sozinha não acha nada: tenta de novo junto com a pergunta anterior.
+        # Só quando a frase começa como continuação: juntar sempre faria uma pergunta nova,
+        # sem resposta no acervo, receber a resposta da anterior.
+        juntas = f"{anterior} {pergunta}"[:PERGUNTA_MAXIMA]
+        fontes = await _relevantes(juntas, buscar, k, score_minimo)
     if not fontes:
         # Sem trecho relevante, nem chama o modelo: melhor dizer que não sabe do que inventar.
         return Resposta(SEM_RESPOSTA, [])
-    return Resposta(llm.responder(pergunta, fontes), fontes)
+    # A chamada ao modelo bloqueia: roda fora do laço de eventos.
+    texto = await to_thread.run_sync(llm.responder, pergunta, fontes, conversa)
+    return Resposta(texto, fontes)
+
+
+async def _relevantes(pergunta: str, buscar: Buscar, k: int, score_minimo: float) -> list[Fonte]:
+    return [fonte for fonte in await buscar(pergunta, k) if fonte.score >= score_minimo]
 
 
 def busca_por_mcp(servidor) -> Buscar:
