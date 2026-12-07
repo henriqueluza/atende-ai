@@ -43,13 +43,22 @@ _ESQUEMA = [
     "CREATE INDEX IF NOT EXISTS mensagens_conversa ON mensagens (conversa_id, id)",
 ]
 
-_COLUNAS = "id::text, telefone, situacao, sem_resposta, criada_em, atualizada_em"
-
-_CRIAR = f"""
+# As consultas são escritas por extenso, sem montar texto de SQL em tempo de execução.
+_CRIAR = """
 INSERT INTO conversas (id, telefone, situacao, criada_em, atualizada_em)
 VALUES (%s, %s, 'com_agente', %s, %s)
 ON CONFLICT (telefone) DO NOTHING
-RETURNING {_COLUNAS}
+RETURNING id::text, telefone, situacao, sem_resposta, criada_em, atualizada_em
+"""
+
+_POR_TELEFONE = """
+SELECT id::text, telefone, situacao, sem_resposta, criada_em, atualizada_em
+FROM conversas WHERE telefone = %s
+"""
+
+_POR_ID = """
+SELECT id::text, telefone, situacao, sem_resposta, criada_em, atualizada_em
+FROM conversas WHERE id = %s
 """
 
 # A lista traz a contagem e a última mensagem de cada conversa numa consulta só.
@@ -97,9 +106,7 @@ class ConversasPostgres:
             nova = conexao.execute(_CRIAR, (str(uuid.uuid4()), telefone, agora, agora)).fetchone()
             if nova:
                 return _conversa(nova), True
-            existente = conexao.execute(
-                f"SELECT {_COLUNAS} FROM conversas WHERE telefone = %s", (telefone,)
-            ).fetchone()
+            existente = conexao.execute(_POR_TELEFONE, (telefone,)).fetchone()
         if existente is None:  # foi apagada entre um comando e outro: tenta de novo
             return self.abrir(telefone, agora)
         return _conversa(existente), False
@@ -108,9 +115,7 @@ class ConversasPostgres:
         if not _e_uuid(id):
             return None
         with self._conexao() as conexao:
-            linha = conexao.execute(
-                f"SELECT {_COLUNAS} FROM conversas WHERE id = %s", (id,)
-            ).fetchone()
+            linha = conexao.execute(_POR_ID, (id,)).fetchone()
         return _conversa(linha) if linha else None
 
     def listar(self) -> list[Resumo]:
