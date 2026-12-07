@@ -4,16 +4,29 @@ Núcleo da plataforma: recebe documentos, divide em trechos, indexa e responde b
 
 ## Como usar
 
-Com o sistema no ar (`docker compose up -d`), a API fica em `http://localhost:8000` (documentação interativa em `/docs`).
+Com o sistema no ar (`docker compose up -d`), a API fica em `http://localhost:8000`. Toda chamada leva um token, menos `/health`.
 
 ```bash
+# O token de administração está no .env, gerado por python infra/gerar_tokens.py.
+TOKEN=$(grep '^CORE_API_TOKEN_ADMIN=' .env | cut -d= -f2)
+
 # Enviar um documento (texto ou markdown). A visibilidade é obrigatória.
-curl -X POST localhost:8000/documentos -H 'content-type: application/json' \
+curl -X POST localhost:8000/documentos -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
   -d '{"nome": "faq.md", "conteudo": "## Horário\n\nDas 9h às 19h.", "visibilidade": "publico"}'
 
 # Buscar. Sem "visibilidade", a busca só enxerga documentos públicos.
-curl 'localhost:8000/busca?pergunta=horario&k=3'
+curl -H "authorization: Bearer $TOKEN" 'localhost:8000/busca?pergunta=horario&k=3'
 ```
+
+## Quem pode chamar
+
+| Token | Quem usa | O que alcança |
+|---|---|---|
+| `CORE_API_TOKEN_ADMIN` | Aplicativo de desktop e linha de comando | Todas as rotas, inclusive a busca no conteúdo interno |
+| `CORE_API_TOKEN_BUSCA` | Servidor MCP | Só `GET /busca` no conteúdo público. O resto responde `403` |
+
+Sem token, ou com token errado, a resposta é `401`. Sem os dois tokens no ambiente o serviço não sobe. A conferência fica em `autenticacao.py`, antes de todas as rotas: rota nova nasce exigindo o token de administração. A decisão está na [ADR 0011](../../docs/adr/0011-autenticacao-entre-os-servicos.md).
 
 | Rota | O que faz |
 |---|---|
@@ -33,7 +46,7 @@ Só a busca é alcançada pelo atendente (via servidor MCP, sempre com `visibili
 ```bash
 # Enviar um PDF. Ele entra na fila e aparece na busca quando a situação virar "indexado".
 curl -X POST 'localhost:8000/documentos/arquivo?nome=precos.pdf&visibilidade=publico' \
-  -H 'content-type: application/pdf' --data-binary @precos.pdf
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/pdf' --data-binary @precos.pdf
 ```
 
 ## Como é por dentro
@@ -52,6 +65,7 @@ curl -X POST 'localhost:8000/documentos/arquivo?nome=precos.pdf&visibilidade=pub
 | `repositorio_memoria.py` | Armazenamento em memória, usado nos testes e quando não há `DATABASE_URL` |
 | `repositorio_postgres.py` | Armazenamento em Postgres + pgvector, a consulta híbrida ([ADR 0007](../../docs/adr/0007-busca-hibrida.md)) e a fila. O filtro de visibilidade está no SQL |
 | `config.py` | Lê as variáveis de ambiente e escolhe repositório e embedder |
+| `autenticacao.py` | Confere o token de quem chama e o que cada token alcança ([ADR 0011](../../docs/adr/0011-autenticacao-entre-os-servicos.md)) |
 | `main.py` | Rotas HTTP e validação da entrada |
 
 ## Configuração
@@ -59,6 +73,7 @@ curl -X POST 'localhost:8000/documentos/arquivo?nome=precos.pdf&visibilidade=pub
 | Variável | Padrão | Para que serve |
 |---|---|---|
 | `DATABASE_URL` | vazio (memória) | Endereço do Postgres. No `docker compose` já vem preenchido |
+| `CORE_API_TOKEN_ADMIN`, `CORE_API_TOKEN_BUSCA` | obrigatórios | Tokens de quem pode chamar (ver "Quem pode chamar"). Pelo menos 32 caracteres, diferentes entre si |
 | `CORE_API_HOSTS` | `localhost,127.0.0.1,core-api` | Valores de `Host` aceitos. Requisição com outro `Host` recebe 400 |
 | `OCR_PROVIDER` | `auto` | `auto` (usa o Tesseract se houver), `tesseract` (exige) ou `nenhum`. No `docker compose` vem `tesseract` |
 | `OCR_IDIOMA` | `por` | Idioma do Tesseract |

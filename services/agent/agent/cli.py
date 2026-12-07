@@ -187,6 +187,7 @@ VARIAVEIS_DO_ENV = {
     "LLM_MODEL",
     "ANTHROPIC_API_KEY",
     "CORE_API_URL",
+    "CORE_API_TOKEN_ADMIN",
     "MCP_SERVER_URL",
     "SCORE_MINIMO",
     "DATABASE_URL",
@@ -213,10 +214,23 @@ def carregar_env(arquivo: Path = Path(".env")) -> None:
             os.environ.setdefault(chave.strip(), valor.strip().strip("\"'"))
 
 
-def _core_api() -> httpx.Client:
-    return httpx.Client(
-        base_url=os.environ.get("CORE_API_URL") or "http://localhost:8000", timeout=60
-    )
+def _core_api(ambiente: dict[str, str] | None = None) -> httpx.Client:
+    """Cliente do núcleo para `ingest` e `avaliar`, com o token de quem administra o acervo."""
+    ambiente = os.environ if ambiente is None else ambiente
+    endereco = ambiente.get("CORE_API_URL") or "http://localhost:8000"
+    token = ambiente.get("CORE_API_TOKEN_ADMIN") or ""
+    if not token:
+        raise ErroDeUso(
+            "Falta CORE_API_TOKEN_ADMIN no .env. Gere os tokens com: python infra/gerar_tokens.py"
+        )
+    if not (token.isascii() and token.isprintable() and " " not in token):
+        raise ErroDeUso("CORE_API_TOKEN_ADMIN não pode ter espaço nem acento.")
+    # O token dá acesso total ao acervo: sem https ele só viaja dentro desta máquina.
+    url = httpx.URL(endereco)
+    local = url.host in ("localhost", "127.0.0.1", "::1")
+    if url.scheme != "https" and not (url.scheme == "http" and local):
+        raise ErroDeUso("CORE_API_URL fora desta máquina precisa começar com https://.")
+    return httpx.Client(base_url=url, timeout=60, headers={"Authorization": f"Bearer {token}"})
 
 
 def _ler_argumentos(argumentos: list[str] | None) -> argparse.Namespace:

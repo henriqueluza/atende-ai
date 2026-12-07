@@ -32,9 +32,9 @@ def test_embedder_real_chama_o_endpoint_e_devolve_os_vetores_na_ordem():
         httpx.Response(200, json={"data": [{"index": 0, "embedding": [1, 2, 3]}]}),
     ],
 )
-def test_falha_do_servico_de_embeddings_vira_503_sem_vazar_detalhe(resposta):
+def test_falha_do_servico_de_embeddings_vira_503_sem_vazar_detalhe(resposta, como_admin):
     acervo = Acervo(RepositorioMemoria(), _embedder(lambda _: resposta))
-    api = TestClient(criar_app(acervo), base_url="http://localhost")
+    api = TestClient(criar_app(acervo), base_url="http://localhost", headers=como_admin)
 
     busca = api.get("/busca", params={"pergunta": "oi"})
 

@@ -1,4 +1,5 @@
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -13,6 +14,31 @@ sys.path.insert(0, str(Path(__file__).parent / "services" / "core-api" / "tests"
 def anyio_backend():
     """Faz os testes marcados com @pytest.mark.anyio rodarem em asyncio."""
     return "asyncio"
+
+
+@pytest.fixture(scope="session")
+def tokens_de_teste() -> dict[str, str]:
+    """Tokens do core-api sorteados a cada execução: nenhum valor fixo fica no repositório."""
+    return {"admin": secrets.token_urlsafe(32), "busca": secrets.token_urlsafe(32)}
+
+
+@pytest.fixture(autouse=True)
+def tokens_no_ambiente(monkeypatch, tokens_de_teste):
+    """Como no .env de quem roda o sistema: os serviços leem os tokens do ambiente."""
+    monkeypatch.setenv("CORE_API_TOKEN_ADMIN", tokens_de_teste["admin"])
+    monkeypatch.setenv("CORE_API_TOKEN_BUSCA", tokens_de_teste["busca"])
+
+
+@pytest.fixture
+def como_admin(tokens_de_teste) -> dict[str, str]:
+    """Cabeçalho de quem administra o acervo (aplicativo e linha de comando)."""
+    return {"Authorization": f"Bearer {tokens_de_teste['admin']}"}
+
+
+@pytest.fixture
+def como_busca(tokens_de_teste) -> dict[str, str]:
+    """Cabeçalho do servidor MCP: só a busca no conteúdo público."""
+    return {"Authorization": f"Bearer {tokens_de_teste['busca']}"}
 
 
 @pytest.fixture

@@ -40,7 +40,7 @@ docs/
 Pré-requisitos: Docker (com Docker Compose) e Python 3.12.
 
 ```bash
-cp .env.example .env                 # funciona sem nenhuma chave de API
+python infra/gerar_tokens.py         # cria o .env e sorteia os tokens; não precisa de chave de API
 docker compose up -d --wait          # sobe banco, core-api, mcp-server e o atendente
 
 python -m venv .venv && source .venv/bin/activate
@@ -93,11 +93,12 @@ Para ligar no WhatsApp de verdade: [services/agent/README.md](services/agent/REA
 
 ### Variáveis de ambiente
 
-Todas ficam no `.env` (que nunca vai para o Git). Os padrões do `.env.example` bastam para rodar.
+Todas ficam no `.env` (que nunca vai para o Git). Os padrões do `.env.example` bastam para rodar, junto com os tokens que `python infra/gerar_tokens.py` sorteia.
 
 | Variável | Padrão | Para que serve |
 |---|---|---|
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | ver `.env.example` | Banco local. Troque a senha |
+| `CORE_API_TOKEN_ADMIN`, `CORE_API_TOKEN_BUSCA` | sorteados | Quem pode chamar o core-api: administração (aplicativo e linha de comando) e só busca pública (servidor MCP). Ver [ADR 0011](docs/adr/0011-autenticacao-entre-os-servicos.md) |
 | `DB_PORT`, `CORE_API_PORT`, `MCP_SERVER_PORT`, `AGENT_PORT`, `WHATSAPP_PORT` | `5432`, `8000`, `8001`, `8002`, `8003` | Portas na sua máquina (só em `127.0.0.1`) |
 | `OCR_PROVIDER`, `OCR_IDIOMA` | `tesseract`, `por` | Leitura de imagem e PDF escaneado. `nenhum` desliga |
 | `BUSCA_MODO`, `BUSCA_PESO_SEMANTICO` | `hibrida`, `0.5` | Modo padrão da busca e quanto vale o embedding na híbrida |
@@ -184,11 +185,35 @@ Como ler o desenho:
 - **A busca** soma duas notas: a semelhança do embedding e a fração das palavras da pergunta presentes no trecho.
 - **O LLM** só redige a resposta a partir dos trechos que a busca devolveu. As fontes mostradas vêm da busca, não do texto do modelo.
 
-A regra de visibilidade tem três travas independentes, e há teste para cada uma: a ferramenta MCP não tem parâmetro de visibilidade, o servidor MCP fixa `publico` em toda consulta, e o core-api assume `publico` quando ninguém informa.
+A regra de visibilidade tem três travas independentes, e há teste para cada uma: a ferramenta MCP não tem parâmetro de visibilidade, o servidor MCP fixa `publico` em toda consulta, e o core-api assume `publico` quando ninguém informa. Há ainda uma quarta: o token que o servidor MCP recebe só permite buscar no conteúdo público ([ADR 0011](docs/adr/0011-autenticacao-entre-os-servicos.md)).
 
 Cada parte tem um README com mais detalhe: [core-api](services/core-api/README.md), [mcp-server](services/mcp-server/README.md) (o contrato), [agent](services/agent/README.md), [desktop](apps/desktop/README.md), [ml](ml/README.md), [infra](infra/README.md), [tests](tests/README.md).
 
 ## Registro de mudanças
+
+### Autenticação entre os serviços, parte 1: core-api (2026-12-07)
+
+**O que foi feito**
+- O core-api só atende quem apresenta um token. Sem token: `401`. `/health` continua aberto.
+- Dois tokens: o de administração faz tudo; o de busca só busca no conteúdo público e é o único entregue ao servidor MCP.
+- Sem os tokens, ou com token curto ou repetido, o serviço não sobe.
+- Servidor MCP, linha de comando (`ingest`, `avaliar`) e aplicativo de desktop passaram a enviar o token.
+- `python infra/gerar_tokens.py` cria o `.env` e sorteia os tokens. O repositório não traz token nenhum.
+
+**Decisões**
+- Token por serviço, dois poderes no core-api, sem modo desligado: [ADR 0011](docs/adr/0011-autenticacao-entre-os-servicos.md).
+
+**Como verificar**
+- `pytest services/core-api/tests/test_autenticacao.py`: cada rota sem token, token errado, e o token de busca tentando ler conteúdo interno.
+- Com o sistema no ar: `curl -i localhost:8000/documentos` responde `401`; os comandos de "Como rodar" continuam funcionando.
+
+**Quem já tinha o sistema rodando**
+- `python infra/gerar_tokens.py` (acrescenta os tokens ao `.env` que já existe) e `docker compose up -d --build`.
+
+**Limitações conhecidas / próximo passo**
+- **O servidor MCP e o serviço do agente ainda não exigem token.** As rotas da equipe (`/perguntas`, `/conversas`) continuam protegidas só pela porta em `127.0.0.1`. São os próximos PRs.
+- O token não expira e não identifica a pessoa. Trocar: `python infra/gerar_tokens.py --trocar`.
+- O aplicativo lê o token do `.env` do projeto. Ainda não há campo para ele em Configurações.
 
 ### Etapa 3: agente no WhatsApp (2026-11-27)
 

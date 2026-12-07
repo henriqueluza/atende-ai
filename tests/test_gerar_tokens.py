@@ -1,0 +1,83 @@
+"""O comando que prepara os tokens no .env (infra/gerar_tokens.py)."""
+
+import importlib.util
+import stat
+from pathlib import Path
+
+import pytest
+from core_api.autenticacao import tokens_do_ambiente
+
+_ARQUIVO = Path(__file__).parent.parent / "infra" / "gerar_tokens.py"
+_spec = importlib.util.spec_from_file_location("gerar_tokens", _ARQUIVO)
+gerar_tokens = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gerar_tokens)
+
+
+def _ler(env: Path) -> dict[str, str]:
+    pares = (linha.partition("=") for linha in env.read_text(encoding="utf-8").splitlines())
+    return {chave: valor for chave, igual, valor in pares if igual and not chave.startswith("#")}
+
+
+@pytest.fixture
+def pasta(tmp_path):
+    (tmp_path / ".env.example").write_text(
+        "POSTGRES_PASSWORD=troque\nCORE_API_TOKEN_ADMIN=\nCORE_API_TOKEN_BUSCA=\n", encoding="utf-8"
+    )
+    return tmp_path
+
+
+def test_cria_o_env_a_partir_do_exemplo_com_tokens_que_o_core_api_aceita(pasta, capsys):
+    env = pasta / ".env"
+
+    assert gerar_tokens.main(["--env", str(env)]) == 0
+
+    valores = _ler(env)
+    assert valores["POSTGRES_PASSWORD"] == "troque"
+    tokens_do_ambiente(valores)  # não levanta: tamanho, formato e diferentes entre si
+    # O valor fica só no arquivo, que só o dono lê.
+    saida = capsys.readouterr().out
+    assert valores["CORE_API_TOKEN_ADMIN"] not in saida
+    assert valores["CORE_API_TOKEN_BUSCA"] not in saida
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+
+
+def test_nao_troca_token_que_ja_existe_nem_mexe_no_resto(pasta):
+    env = pasta / ".env"
+    antigo = "a" * 40
+    env.write_text(f"# meu comentário\nOUTRA=1\nCORE_API_TOKEN_ADMIN={antigo}\n", encoding="utf-8")
+
+    gerar_tokens.main(["--env", str(env)])
+    primeira = env.read_text(encoding="utf-8")
+    gerar_tokens.main(["--env", str(env)])
+
+    valores = _ler(env)
+    assert valores["CORE_API_TOKEN_ADMIN"] == antigo
+    assert valores["OUTRA"] == "1" and "# meu comentário" in primeira
+    assert len(valores["CORE_API_TOKEN_BUSCA"]) >= 32
+    assert env.read_text(encoding="utf-8") == primeira  # rodar de novo não muda nada
+
+
+def test_trocar_sorteia_tokens_novos_sem_deixar_linha_repetida(pasta):
+    env = pasta / ".env"
+    env.write_text("CORE_API_TOKEN_ADMIN=antigo\nCORE_API_TOKEN_ADMIN=repetido\n", encoding="utf-8")
+
+    gerar_tokens.main(["--env", str(env), "--trocar"])
+
+    texto = env.read_text(encoding="utf-8")
+    assert texto.count("CORE_API_TOKEN_ADMIN=") == 1 and texto.count("CORE_API_TOKEN_BUSCA=") == 1
+    assert "antigo" not in texto and "repetido" not in texto
+
+
+def test_linha_comentada_nao_conta_como_token(pasta):
+    env = pasta / ".env"
+    env.write_text("# CORE_API_TOKEN_ADMIN=exemplo-comentado\n", encoding="utf-8")
+
+    gerar_tokens.main(["--env", str(env)])
+
+    assert len(_ler(env)["CORE_API_TOKEN_ADMIN"]) >= 32
+
+
+def test_o_exemplo_do_repositorio_nao_traz_token_pronto():
+    exemplo = _ler(Path(__file__).parent.parent / ".env.example")
+
+    assert exemplo["CORE_API_TOKEN_ADMIN"] == "" and exemplo["CORE_API_TOKEN_BUSCA"] == ""

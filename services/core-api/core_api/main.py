@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from core_api.acervo import Acervo, DocumentoVazio
+from core_api.autenticacao import Autenticacao, Tokens, tokens_do_ambiente
 from core_api.avaliacao import PerguntaDeTeste, avaliar
 from core_api.config import montar_acervo
 from core_api.dominio import AcervoIndisponivel, DocumentoNoAcervo, Modo, Situacao, Visibilidade
@@ -134,12 +135,20 @@ class Avaliacao(BaseModel):
     perguntas: list[PerguntaAvaliada]  # o detalhe da última execução
 
 
-def criar_app(acervo: Acervo | None = None, processar_fila: bool | None = None) -> FastAPI:
+def criar_app(
+    acervo: Acervo | None = None,
+    processar_fila: bool | None = None,
+    tokens: Tokens | None = None,
+) -> FastAPI:
     """Sem argumento, monta o acervo a partir das variáveis de ambiente (ver config.py).
 
     `processar_fila` liga a thread que lê os arquivos enviados. Nos testes ela fica desligada
     e a fila é processada à mão, com `acervo.processar_proximo()`.
+
+    `tokens` vem do ambiente quando não é informado. Sem eles a aplicação não é criada.
     """
+    # Antes de tudo: configuração sem token não chega a abrir o banco.
+    tokens = tokens or tokens_do_ambiente()
     if processar_fila is None:
         processar_fila = acervo is None and os.environ.get("FILA") != "desligada"
     acervo = acervo or montar_acervo()
@@ -154,6 +163,8 @@ def criar_app(acervo: Acervo | None = None, processar_fila: bool | None = None) 
             trabalhador.parar()
 
     app = FastAPI(title="atende-ai core-api", lifespan=ciclo)
+    # Todo pedido passa pela autenticação antes de chegar a uma rota (menos /health).
+    app.add_middleware(Autenticacao, tokens=tokens)
     # Recusa requisição com Host desconhecido. Sem isso, uma página maliciosa aberta no
     # navegador de quem roda o sistema poderia alcançar esta API (ataque de DNS rebinding).
     hosts = os.environ.get("CORE_API_HOSTS") or "localhost,127.0.0.1,core-api"

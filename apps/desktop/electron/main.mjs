@@ -6,10 +6,20 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { criarBackend, ENDERECOS_PADRAO, ErroBackend, SERVICOS, validarEndereco } from './backend.mjs';
+import {
+  criarBackend,
+  ENDERECOS_PADRAO,
+  ErroBackend,
+  lerDoEnv,
+  SERVICOS,
+  validarEndereco,
+  validarToken,
+} from './backend.mjs';
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const INDEX = path.join(AQUI, '..', 'dist', 'index.html');
+// O .env da raiz do projeto, onde "python infra/gerar_tokens.py" grava os tokens.
+const ENV_DO_PROJETO = path.join(AQUI, '..', '..', '..', '.env');
 
 // Só em desenvolvimento, e só para o Vite desta máquina. Um app empacotado ignora a variável.
 const URL_DEV = (() => {
@@ -63,6 +73,22 @@ async function lerEnderecos() {
   return enderecos;
 }
 
+/**
+ * Token de administração do core-api: da variável de ambiente ou, rodando pelo repositório,
+ * do .env do projeto. Fica só neste processo: a tela nunca recebe o valor.
+ */
+async function lerTokens() {
+  let doArquivo = null;
+  if (!app.isPackaged) {
+    try {
+      doArquivo = lerDoEnv(await readFile(ENV_DO_PROJETO, 'utf8'), 'CORE_API_TOKEN_ADMIN');
+    } catch {
+      doArquivo = null; // sem .env: o backend explica o que falta na primeira chamada
+    }
+  }
+  return { coreApi: validarToken(process.env.CORE_API_TOKEN_ADMIN || doArquivo) };
+}
+
 async function salvarEnderecos(novos) {
   const enderecos = Object.fromEntries(SERVICOS.map((chave) => [chave, validarEndereco(novos?.[chave])]));
   await mkdir(path.dirname(arquivoDeConfig()), { recursive: true });
@@ -114,7 +140,7 @@ function registrarIpc(estado) {
     'atende:salvar-enderecos',
     proteger(async (novos) => {
       estado.enderecos = await salvarEnderecos(novos);
-      estado.backend = criarBackend(estado.enderecos);
+      estado.backend = criarBackend(estado.enderecos, undefined, estado.tokens);
       return estado.enderecos;
     }),
   );
@@ -158,8 +184,8 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_conteudo, _permissao, responder) => responder(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
 
-  const enderecos = await lerEnderecos();
-  registrarIpc({ enderecos, backend: criarBackend(enderecos) });
+  const [enderecos, tokens] = await Promise.all([lerEnderecos(), lerTokens()]);
+  registrarIpc({ enderecos, tokens, backend: criarBackend(enderecos, undefined, tokens) });
   criarJanela();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) criarJanela();

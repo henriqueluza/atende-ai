@@ -8,10 +8,9 @@ SIGILOSO = "## Horário de funcionamento da diretoria\n\nMargem de lucro secreta
 
 
 @pytest.fixture
-def api():
-    return TestClient(
-        criar_app(montar_acervo({})), base_url="http://localhost"
-    )  # em memória, embedder falso
+def api(como_admin):
+    # Em memória, embedder falso, com o token de quem administra.
+    return TestClient(criar_app(montar_acervo({})), base_url="http://localhost", headers=como_admin)
 
 
 def _ingerir(api, nome, conteudo, visibilidade):

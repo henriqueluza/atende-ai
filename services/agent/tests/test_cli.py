@@ -4,6 +4,7 @@ import httpx
 import pytest
 from agent.atendente import Resposta
 from agent.cli import ErroDeUso, carregar_env, escolher_llm, formatar, ingerir, main
+from agent.cli import _core_api as cliente_do_core_api
 from agent.llm import Fonte, LLMClaude, LLMFalso
 
 
@@ -124,3 +125,44 @@ async def test_conversar_simula_o_whatsapp_no_terminal(monkeypatch):
     assert saida[2] == "atendente> Abrimos das 9h às 19h."
     assert "pessoa da equipe" in saida[3]
     assert saida[4] == "(sem resposta: a conversa está com a equipe)"
+
+
+def test_ingest_e_avaliar_chamam_o_core_api_com_o_token_de_administracao():
+    token = "t" * 40
+
+    cliente = cliente_do_core_api({"CORE_API_TOKEN_ADMIN": token})
+
+    assert cliente.headers["authorization"] == f"Bearer {token}"
+    assert cliente.base_url == "http://localhost:8000"
+
+
+def test_sem_token_a_linha_de_comando_explica_como_gerar(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("CORE_API_TOKEN_ADMIN", raising=False)
+    monkeypatch.chdir(tmp_path)  # sem .env por perto
+    arquivo = tmp_path / "faq.md"
+    arquivo.write_text("## Horário\n\nDas 9h às 19h.", encoding="utf-8")
+
+    assert main(["ingest", str(arquivo), "--visibilidade", "publico"]) == 1
+    assert "python infra/gerar_tokens.py" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("endereco", "aceito"),
+    [
+        ("http://localhost:8000", True),
+        ("http://127.0.0.1:8000", True),
+        ("http://[::1]:8000", True),
+        ("https://acervo.exemplo.com.br", True),
+        ("http://acervo.exemplo.com.br", False),
+        ("http://localhost.exemplo.com.br", False),
+        ("ftp://localhost", False),
+    ],
+)
+def test_token_so_sai_desta_maquina_por_https(endereco, aceito):
+    ambiente = {"CORE_API_TOKEN_ADMIN": "t" * 40, "CORE_API_URL": endereco}
+
+    if aceito:
+        assert cliente_do_core_api(ambiente).base_url == endereco
+    else:
+        with pytest.raises(ErroDeUso, match="https"):
+            cliente_do_core_api(ambiente)

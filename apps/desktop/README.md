@@ -61,7 +61,8 @@ O formato de cada resposta está em `src/api/tipos.ts`.
 
 - A tela roda em sandbox, sem Node, com isolamento de contexto. Ela não acessa a rede (`connect-src 'none'`): pede ao processo principal por IPC.
 - O processo principal confere a origem de cada chamada, aceita só uma lista fixa de operações e valida todos os campos antes de montar a requisição.
-- Endereço de servidor: só `http(s)`, sem usuário e senha. HTTP sem TLS só para `localhost`, porque os serviços ainda não têm autenticação.
+- Endereço de servidor: só `http(s)`, sem usuário e senha. HTTP sem TLS só para `localhost`, porque o token e os documentos trafegariam abertos na rede.
+- O token de administração do core-api ([ADR 0011](../../docs/adr/0011-autenticacao-entre-os-servicos.md)) é lido pelo processo principal, da variável `CORE_API_TOKEN_ADMIN` ou do `.env` da raiz do projeto. Ele só acompanha os pedidos ao core-api e nunca chega à tela.
 - A janela não navega para fora, não abre outras janelas e nega todas as permissões de navegador.
 - Dependências com versão exata e `package-lock.json`.
 
@@ -69,6 +70,6 @@ O formato de cada resposta está em `src/api/tipos.ts`.
 
 - Não há instalador: roda a partir do código. Empacotar (electron-builder ou Forge) e assinar ficam para depois.
 - O conjunto de perguntas da avaliação é enviado pela linha de comando; o aplicativo só repete o último.
-- Sem autenticação, como o resto do sistema.
+- O token do core-api vem do `.env` do projeto: ainda não há campo para ele em Configurações (vai ser preciso quando houver instalador). O serviço do atendente ainda não exige token.
 - O texto das mensagens vem de clientes: é mostrado sempre como texto puro. A tela não tem como ver o telefone inteiro.
 - A conversa de teste não guarda histórico entre aberturas do app.

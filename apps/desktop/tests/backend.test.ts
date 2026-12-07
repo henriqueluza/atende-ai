@@ -1,18 +1,25 @@
 import { describe, expect, it } from 'vitest';
 
 // @ts-expect-error módulo JavaScript do processo principal, sem tipos
-import { criarBackend, validarEndereco } from '../electron/backend.mjs';
+import { criarBackend, lerDoEnv, validarEndereco, validarToken } from '../electron/backend.mjs';
 
 const ENDERECOS = { coreApi: 'http://localhost:8000', mcp: 'http://localhost:8001', agente: 'http://localhost:8002' };
 const ID = '00000000-0000-4000-8000-000000000001';
+const TOKEN = 't'.repeat(40);
 
-function redeFalsa(status: number, corpo: unknown) {
-  const chamadas: { url: string; metodo: string; corpo?: string }[] = [];
+function redeFalsa(status: number, corpo: unknown, tokens: { coreApi?: string | null } = { coreApi: TOKEN }) {
+  const chamadas: { url: string; metodo: string; corpo?: string; autorizacao?: string }[] = [];
   const buscar = async (url: URL, opcoes: RequestInit) => {
-    chamadas.push({ url: String(url), metodo: opcoes.method ?? 'GET', corpo: opcoes.body as string });
+    const cabecalhos = opcoes.headers as Record<string, string>;
+    chamadas.push({
+      url: String(url),
+      metodo: opcoes.method ?? 'GET',
+      corpo: opcoes.body as string,
+      autorizacao: cabecalhos.authorization,
+    });
     return new Response(status === 204 ? null : JSON.stringify(corpo), { status });
   };
-  return { chamadas, backend: criarBackend(ENDERECOS, buscar) };
+  return { chamadas, backend: criarBackend(ENDERECOS, buscar, tokens) };
 }
 
 describe('validarEndereco', () => {
@@ -87,7 +94,7 @@ describe('backend', () => {
       redeFalsa(422, { detail: 'O documento não tem texto para indexar.' }).backend.enviarDocumento({ nome: 'a.md', conteudo: ' ', visibilidade: 'publico' }),
     ).rejects.toMatchObject({ tipo: 'recusado', message: 'O documento não tem texto para indexar.' });
     await expect(redeFalsa(503, {}).backend.listarDocumentos()).rejects.toMatchObject({ tipo: 'fora_do_ar' });
-    const semRede = criarBackend(ENDERECOS, async () => { throw new TypeError('fetch failed'); });
+    const semRede = criarBackend(ENDERECOS, async () => { throw new TypeError('fetch failed'); }, { coreApi: TOKEN });
     await expect(semRede.listarDocumentos()).rejects.toMatchObject({ tipo: 'fora_do_ar' });
     expect(await semRede.saude()).toEqual({ coreApi: 'fora_do_ar', mcp: 'fora_do_ar', agente: 'fora_do_ar' });
   });
@@ -154,5 +161,55 @@ describe('backend', () => {
       await expect(redeFalsa(404, { detail: 'Conversa não encontrada.' }).backend.detalharConversa(CONVERSA)).rejects.toMatchObject({ tipo: 'recusado', message: 'Conversa não encontrada.' });
       await expect(redeFalsa(404, { detail: 'Not Found' }).backend.listarConversas()).rejects.toMatchObject({ tipo: 'nao_disponivel' });
     });
+  });
+});
+
+describe('token do core-api', () => {
+  it('vai em todo pedido ao core-api e em nenhum outro', async () => {
+    const { backend, chamadas } = redeFalsa(200, {});
+    await backend.listarDocumentos();
+    await backend.buscar({ pergunta: 'oi', k: 3, visibilidade: 'interno' });
+    await backend.perguntarAoAtendente({ pergunta: 'oi' });
+    await backend.listarConversas();
+    await backend.saude();
+
+    const doCoreApi = chamadas.filter((c) => c.url.startsWith(ENDERECOS.coreApi) && !c.url.endsWith('/health'));
+    const outros = chamadas.filter((c) => !doCoreApi.includes(c));
+    expect(doCoreApi).toHaveLength(2);
+    expect(doCoreApi.every((c) => c.autorizacao === `Bearer ${TOKEN}`)).toBe(true);
+    expect(outros).toHaveLength(5); // dois do agente e três de /health
+    expect(outros.every((c) => c.autorizacao === undefined)).toBe(true);
+  });
+
+  it('sem token, explica como gerar e não chega à rede', async () => {
+    for (const tokens of [{}, { coreApi: null }, { coreApi: 'curto' }, { coreApi: `${TOKEN}\r\nx-outro: 1` }]) {
+      const { backend, chamadas } = redeFalsa(200, {}, tokens);
+      await expect(backend.listarDocumentos()).rejects.toMatchObject({
+        tipo: 'recusado',
+        message: expect.stringContaining('gerar_tokens.py'),
+      });
+      expect(chamadas).toHaveLength(0);
+    }
+  });
+
+  it('token recusado pelo servidor vira uma mensagem que diz onde conferir', async () => {
+    const { backend } = redeFalsa(401, { detail: 'Token ausente ou inválido.' });
+    const erro = await backend.listarDocumentos().catch((e: Error) => e);
+    expect(erro).toMatchObject({ tipo: 'recusado', message: expect.stringContaining('CORE_API_TOKEN_ADMIN') });
+    expect((erro as Error).message).not.toContain(TOKEN);
+  });
+
+  it('validarToken só aceita 32 ou mais caracteres visíveis, sem espaço', () => {
+    expect(validarToken(TOKEN)).toBe(TOKEN);
+    for (const ruim of ['', 'curto', `${'t'.repeat(31)} `, 'ç'.repeat(40), `${TOKEN}\n`, null, undefined, 42]) {
+      expect(validarToken(ruim)).toBeNull();
+    }
+  });
+
+  it('lerDoEnv lê só a variável pedida', () => {
+    const env = ['# comentário', 'POSTGRES_PASSWORD=segredo', `CORE_API_TOKEN_ADMIN="${TOKEN}"`, 'CORE_API_TOKEN_ADMIN_X=outro'].join('\n');
+    expect(lerDoEnv(env, 'CORE_API_TOKEN_ADMIN')).toBe(TOKEN);
+    expect(lerDoEnv(env, 'NAO_EXISTE')).toBeNull();
+    expect(lerDoEnv(undefined, 'CORE_API_TOKEN_ADMIN')).toBeNull();
   });
 });
