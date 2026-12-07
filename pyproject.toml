@@ -12,6 +12,9 @@ dependencies = [
     "uvicorn>=0.54,<1",
     "httpx>=0.28,<1",
     "mcp>=2.3,<3",
+    # Cliente HTTP do SDK do MCP. Já vinha junto com ele; é citado aqui porque o agente o usa
+    # diretamente para enviar o token ao servidor MCP.
+    "httpx2>=2.18,<3",
     "psycopg[binary]>=3.3,<4",
     "anthropic>=2.10,<3",
     "pypdfium2>=5.14,<6",

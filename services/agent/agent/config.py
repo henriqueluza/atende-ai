@@ -11,10 +11,10 @@ from dataclasses import dataclass
 
 import httpx
 
-from agent.atendente import SCORE_MINIMO, Buscar, busca_por_mcp
+from agent.atendente import SCORE_MINIMO, Buscar
 from agent.atendimento import Atendimento, Regras
 from agent.canal import Canal, CanalFalso, CanalWhatsApp
-from agent.cli import ErroDeUso, escolher_llm
+from agent.cli import ErroDeUso, buscar_no_mcp, escolher_llm
 from agent.conversas import Repositorio
 from agent.conversas_memoria import ConversasMemoria
 from agent.conversas_postgres import ConversasPostgres
@@ -68,7 +68,7 @@ def montar_atendimento(
     llm: LLM | None = None,
 ) -> Atendimento:
     ambiente = os.environ if ambiente is None else ambiente
-    buscar = buscar or busca_por_mcp(ambiente.get("MCP_SERVER_URL") or "http://localhost:8001/mcp")
+    buscar = buscar or buscar_no_mcp(ambiente)
     return Atendimento(
         _repositorio(ambiente),
         _canal(ambiente),

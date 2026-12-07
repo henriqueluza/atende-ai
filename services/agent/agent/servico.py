@@ -16,10 +16,10 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from agent.atendente import SCORE_MINIMO, Buscar, ErroDeBusca, busca_por_mcp
+from agent.atendente import SCORE_MINIMO, Buscar, ErroDeBusca
 from agent.atendimento import Atendimento, ConversaNaoEncontrada
 from agent.canal import TAMANHO_MAXIMO, ErroDeCanal
-from agent.cli import carregar_env, escolher_llm
+from agent.cli import buscar_no_mcp, carregar_env, escolher_llm
 from agent.config import montar_atendimento
 from agent.conversas import ConversasIndisponiveis, Mensagem, Resumo, mascarar
 from agent.llm import LLM, SEM_RESPOSTA, ErroDoLLM
@@ -84,9 +84,7 @@ def criar_app(
 ) -> FastAPI:
     """Sem argumentos, lê a configuração do ambiente (as mesmas variáveis do terminal)."""
     carregar_env()
-    buscar = buscar or busca_por_mcp(
-        os.environ.get("MCP_SERVER_URL") or "http://localhost:8001/mcp"
-    )
+    buscar = buscar or buscar_no_mcp()  # sem o token do servidor MCP o serviço não sobe
     llm = llm or escolher_llm()  # configuração inválida impede o início
     score_minimo = float(os.environ.get("SCORE_MINIMO") or SCORE_MINIMO)
     atendimento = atendimento or montar_atendimento(buscar=buscar, llm=llm)

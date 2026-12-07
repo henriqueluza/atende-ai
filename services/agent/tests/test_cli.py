@@ -3,7 +3,7 @@ import os
 import httpx
 import pytest
 from agent.atendente import Resposta
-from agent.cli import ErroDeUso, carregar_env, escolher_llm, formatar, ingerir, main
+from agent.cli import ErroDeUso, buscar_no_mcp, carregar_env, escolher_llm, formatar, ingerir, main
 from agent.cli import _core_api as cliente_do_core_api
 from agent.llm import Fonte, LLMClaude, LLMFalso
 
@@ -114,7 +114,7 @@ async def test_conversar_simula_o_whatsapp_no_terminal(monkeypatch):
     async def buscar(pergunta, k):
         return [Fonte("## Horário\n\nAbrimos das 9h às 19h.", "faq.md", 0.6)]
 
-    monkeypatch.setattr(cli, "busca_por_mcp", lambda servidor: buscar)
+    monkeypatch.setattr(cli, "buscar_no_mcp", lambda: buscar)
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
     falas = iter(["Que horas abrem?", "atendente", "oi?", ""])
     saida: list[str] = []
@@ -166,3 +166,19 @@ def test_token_so_sai_desta_maquina_por_https(endereco, aceito):
     else:
         with pytest.raises(ErroDeUso, match="https"):
             cliente_do_core_api(ambiente)
+
+
+@pytest.mark.parametrize("token", ["", "com espaço no meio do token do servidor mcp", "ç" * 40])
+def test_sem_token_do_servidor_mcp_a_busca_nem_e_montada(token):
+    with pytest.raises(ErroDeUso, match="MCP_SERVER_TOKEN") as erro:
+        buscar_no_mcp({"MCP_SERVER_TOKEN": token})
+
+    assert not token or token not in str(erro.value)
+
+
+def test_ask_sem_token_explica_como_gerar(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("MCP_SERVER_TOKEN", raising=False)
+    monkeypatch.chdir(tmp_path)  # sem .env por perto
+
+    assert main(["ask", "Qual o horário?"]) == 1
+    assert "python infra/gerar_tokens.py" in capsys.readouterr().err
