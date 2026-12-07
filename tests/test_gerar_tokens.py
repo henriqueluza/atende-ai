@@ -36,8 +36,9 @@ def test_cria_o_env_a_partir_do_exemplo_com_tokens_que_o_core_api_aceita(pasta, 
     tokens_do_ambiente(valores)  # não levanta: tamanho, formato e diferentes entre si
     # O valor fica só no arquivo, que só o dono lê.
     saida = capsys.readouterr().out
-    assert valores["CORE_API_TOKEN_ADMIN"] not in saida
-    assert valores["CORE_API_TOKEN_BUSCA"] not in saida
+    for variavel in gerar_tokens.VARIAVEIS:
+        assert len(valores[variavel]) >= 32 and valores[variavel] not in saida
+    assert len({valores[variavel] for variavel in gerar_tokens.VARIAVEIS}) == 3  # todos diferentes
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
 
 
@@ -80,4 +81,5 @@ def test_linha_comentada_nao_conta_como_token(pasta):
 def test_o_exemplo_do_repositorio_nao_traz_token_pronto():
     exemplo = _ler(Path(__file__).parent.parent / ".env.example")
 
-    assert exemplo["CORE_API_TOKEN_ADMIN"] == "" and exemplo["CORE_API_TOKEN_BUSCA"] == ""
+    for variavel in gerar_tokens.VARIAVEIS:
+        assert exemplo[variavel] == "", f"{variavel} não pode vir preenchido no exemplo"

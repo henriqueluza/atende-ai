@@ -99,6 +99,7 @@ Todas ficam no `.env` (que nunca vai para o Git). Os padrões do `.env.example` 
 |---|---|---|
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | ver `.env.example` | Banco local. Troque a senha |
 | `CORE_API_TOKEN_ADMIN`, `CORE_API_TOKEN_BUSCA` | sorteados | Quem pode chamar o core-api: administração (aplicativo e linha de comando) e só busca pública (servidor MCP). Ver [ADR 0011](docs/adr/0011-autenticacao-entre-os-servicos.md) |
+| `MCP_SERVER_TOKEN` | sorteado | Quem pode chamar o servidor MCP: serviço do agente, webhook do WhatsApp e linha de comando |
 | `DB_PORT`, `CORE_API_PORT`, `MCP_SERVER_PORT`, `AGENT_PORT`, `WHATSAPP_PORT` | `5432`, `8000`, `8001`, `8002`, `8003` | Portas na sua máquina (só em `127.0.0.1`) |
 | `OCR_PROVIDER`, `OCR_IDIOMA` | `tesseract`, `por` | Leitura de imagem e PDF escaneado. `nenhum` desliga |
 | `BUSCA_MODO`, `BUSCA_PESO_SEMANTICO` | `hibrida`, `0.5` | Modo padrão da busca e quanto vale o embedding na híbrida |
@@ -190,6 +191,24 @@ A regra de visibilidade tem três travas independentes, e há teste para cada um
 Cada parte tem um README com mais detalhe: [core-api](services/core-api/README.md), [mcp-server](services/mcp-server/README.md) (o contrato), [agent](services/agent/README.md), [desktop](apps/desktop/README.md), [ml](ml/README.md), [infra](infra/README.md), [tests](tests/README.md).
 
 ## Registro de mudanças
+
+### Autenticação entre os serviços, parte 2: servidor MCP (2026-12-07)
+
+**O que foi feito**
+- O servidor MCP só atende quem apresenta o token do atendente (`MCP_SERVER_TOKEN`). Sem token: `401`. `/health` continua aberto.
+- Sem o token, ou com ele igual ao que o servidor usa no núcleo, o servidor não sobe.
+- Serviço do agente, webhook do WhatsApp e linha de comando (`ask`, `conversar`) passaram a enviar o token.
+- `python infra/gerar_tokens.py` sorteia também este token.
+
+**Como verificar**
+- `pytest services/mcp-server/tests/test_autenticacao_mcp.py`: cada rota sem token e com token errado.
+- `pytest tests/test_mcp_pela_rede.py`: o servidor MCP sobe numa porta de verdade e o agente só chega ao acervo com o token.
+
+**Quem já tinha o sistema rodando**
+- `python infra/gerar_tokens.py` (acrescenta o token novo ao `.env`) e `docker compose up -d --build`.
+
+**Limitações conhecidas / próximo passo**
+- **O serviço do agente ainda não exige token.** As rotas da equipe (`/perguntas`, `/conversas`) continuam protegidas só pela porta em `127.0.0.1`. É o próximo PR.
 
 ### Autenticação entre os serviços, parte 1: core-api (2026-12-07)
 

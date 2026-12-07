@@ -39,6 +39,7 @@ ANTHROPIC_API_KEY=sua-chave
 | `SCORE_MINIMO` | `0.2` | Trechos com score abaixo disso são ignorados. Medido com a busca híbrida ([ADR 0007](../../docs/adr/0007-busca-hibrida.md)): reajuste ao trocar de modelo |
 | `AGENT_HOSTS` | `localhost,127.0.0.1,agent` | Valores de `Host` que o serviço HTTP aceita |
 | `MCP_SERVER_URL` | `http://localhost:8001/mcp` | Onde está o servidor MCP |
+| `MCP_SERVER_TOKEN` | obrigatório | Token que o servidor MCP exige, lido do `.env`. Sem ele o serviço, o webhook e os comandos `ask` e `conversar` não iniciam |
 | `CORE_API_URL` | `http://localhost:8000` | Onde está o core-api (só `ingest` e `avaliar` usam). Fora desta máquina, só com `https://` |
 | `CORE_API_TOKEN_ADMIN` | obrigatório para `ingest` e `avaliar` | Token de quem administra o acervo, lido do `.env`. O atendente não recebe este token: ele só chega ao acervo pelo servidor MCP |
 

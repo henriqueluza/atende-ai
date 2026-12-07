@@ -37,7 +37,7 @@ Regras:
 - O token nunca é escrito em log, mensagem de erro ou na tela do aplicativo.
 - Fora da própria máquina o token só viaja por HTTPS: o aplicativo e a linha de comando recusam endereço remoto sem `https://`.
 
-O servidor MCP e o serviço do agente seguem o mesmo molde nos próximos PRs, com um token cada.
+O servidor MCP segue o mesmo molde, com um token só: `MCP_SERVER_TOKEN`, de quem o chama (serviço do agente, webhook do WhatsApp e linha de comando). Ele tem que ser diferente do token que o servidor usa no núcleo. O serviço do agente vem no próximo PR.
 
 ## Alternativas consideradas
 

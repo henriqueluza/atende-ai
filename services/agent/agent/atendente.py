@@ -1,11 +1,14 @@
 """O núcleo do agente: busca os trechos pelo servidor MCP e pede ao LLM a resposta."""
 
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+import httpx2
 from anyio import to_thread
 from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
 
 from agent.llm import CLIENTE, LLM, SEM_RESPOSTA, Fala, Fonte
 
@@ -64,21 +67,40 @@ async def _relevantes(pergunta: str, buscar: Buscar, k: int, score_minimo: float
     return [fonte for fonte in await buscar(pergunta, k) if fonte.score >= score_minimo]
 
 
-def busca_por_mcp(servidor) -> Buscar:
+@asynccontextmanager
+async def _conectar(servidor, token: str | None) -> AsyncIterator[Client]:
+    """Abre o cliente MCP. Para um endereço, cada pedido leva o token que o servidor exige."""
+    if not isinstance(servidor, str) or token is None:
+        async with Client(servidor) as cliente:
+            yield cliente
+        return
+    # Os mesmos tempos de espera que o cliente MCP usa quando monta o HTTP sozinho. Ele só
+    # segue redirecionamento dentro do mesmo endereço, então o token não vai para outro lugar.
+    espera = httpx2.Timeout(30, read=300)
+    autorizacao = {"Authorization": f"Bearer {token}"}
+    async with httpx2.AsyncClient(headers=autorizacao, timeout=espera) as http:
+        async with Client(streamable_http_client(servidor, http_client=http)) as cliente:
+            yield cliente
+
+
+def busca_por_mcp(servidor, token: str | None = None) -> Buscar:
     """`servidor` é o endereço do servidor MCP (ou, nos testes, o próprio servidor em memória).
 
+    `token` é o que o servidor exige de quem o chama (MCP_SERVER_TOKEN, ADR 0011).
     A única ferramenta que o agente conhece é a do contrato: buscar_conhecimento(pergunta, k).
     """
 
     async def buscar(pergunta: str, k: int) -> list[Fonte]:
         try:
-            async with Client(servidor) as cliente:
+            async with _conectar(servidor, token) as cliente:
                 argumentos = {"pergunta": pergunta, "k": k}
                 resultado = await cliente.call_tool("buscar_conhecimento", argumentos)
         except Exception as erro:  # o cliente MCP agrupa falhas de rede de formas variadas
             causa = type(erro).__name__  # ajuda a separar "fora do ar" de defeito no código
+            # O cliente MCP não diz quando a recusa foi por token: a dica cobre os dois casos.
+            dica = " O MCP_SERVER_TOKEN é o mesmo que o servidor usa?" if token else ""
             raise ErroDeBusca(
-                f"Não consegui falar com o servidor MCP ({causa}). Ele está no ar?"
+                f"Não consegui falar com o servidor MCP ({causa}). Ele está no ar?{dica}"
             ) from erro
         if resultado.is_error:
             mensagens = [bloco.text for bloco in resultado.content if hasattr(bloco, "text")]

@@ -11,11 +11,12 @@ import asyncio
 import json
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import httpx
 
-from agent.atendente import SCORE_MINIMO, ErroDeBusca, Resposta, busca_por_mcp, responder
+from agent.atendente import SCORE_MINIMO, Buscar, ErroDeBusca, Resposta, busca_por_mcp, responder
 from agent.llm import LLM, MODELO_PADRAO, ErroDoLLM, LLMClaude, LLMFalso
 
 
@@ -30,7 +31,7 @@ def main(argumentos: list[str] | None = None) -> int:
         elif opcoes.comando == "conversar":
             asyncio.run(conversar())
         else:
-            buscar = busca_por_mcp(os.environ.get("MCP_SERVER_URL") or "http://localhost:8001/mcp")
+            buscar = buscar_no_mcp()
             minimo = float(os.environ.get("SCORE_MINIMO") or SCORE_MINIMO)
             resposta = responder(opcoes.pergunta, buscar, escolher_llm(), opcoes.k, minimo)
             print(formatar(asyncio.run(resposta)))
@@ -112,7 +113,7 @@ async def conversar(ler=input, escrever=print) -> None:
     from agent.conversas_memoria import ConversasMemoria
 
     canal = CanalFalso()
-    buscar = busca_por_mcp(os.environ.get("MCP_SERVER_URL") or "http://localhost:8001/mcp")
+    buscar = buscar_no_mcp()
     atendimento = Atendimento(
         ConversasMemoria(), canal, buscar, escolher_llm(), ler_regras(os.environ)
     )
@@ -189,6 +190,7 @@ VARIAVEIS_DO_ENV = {
     "CORE_API_URL",
     "CORE_API_TOKEN_ADMIN",
     "MCP_SERVER_URL",
+    "MCP_SERVER_TOKEN",
     "SCORE_MINIMO",
     "DATABASE_URL",
     "WHATSAPP_PROVIDER",
@@ -212,6 +214,23 @@ def carregar_env(arquivo: Path = Path(".env")) -> None:
         chave, separador, valor = linha.partition("=")
         if separador and chave.strip() in VARIAVEIS_DO_ENV:
             os.environ.setdefault(chave.strip(), valor.strip().strip("\"'"))
+
+
+def buscar_no_mcp(ambiente: Mapping[str, str] | None = None) -> Buscar:
+    """A busca pelo servidor MCP do ambiente, com o token que ele exige de quem o chama.
+
+    É por aqui que o terminal, o serviço do agente e o webhook chegam ao acervo.
+    """
+    ambiente = os.environ if ambiente is None else ambiente
+    endereco = ambiente.get("MCP_SERVER_URL") or "http://localhost:8001/mcp"
+    token = ambiente.get("MCP_SERVER_TOKEN") or ""
+    if not token:
+        raise ErroDeUso(
+            "Falta MCP_SERVER_TOKEN no .env. Gere os tokens com: python infra/gerar_tokens.py"
+        )
+    if not (token.isascii() and token.isprintable() and " " not in token):
+        raise ErroDeUso("MCP_SERVER_TOKEN não pode ter espaço nem acento.")
+    return busca_por_mcp(endereco, token)
 
 
 def _core_api(ambiente: dict[str, str] | None = None) -> httpx.Client:
