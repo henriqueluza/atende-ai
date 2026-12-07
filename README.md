@@ -93,11 +93,12 @@ Para ligar no WhatsApp de verdade: [services/agent/README.md](services/agent/REA
 
 ### Variáveis de ambiente
 
-Todas ficam no `.env` (que nunca vai para o Git). Os padrões do `.env.example` bastam para rodar, junto com os tokens que `python infra/gerar_tokens.py` sorteia.
+Todas ficam no `.env` (que nunca vai para o Git). Os padrões do `.env.example` bastam para rodar, junto com os tokens e a senha do banco que `python infra/gerar_tokens.py` sorteia.
 
 | Variável | Padrão | Para que serve |
 |---|---|---|
-| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | ver `.env.example` | Banco local. Troque a senha |
+| `POSTGRES_USER`, `POSTGRES_DB` | `atende`, `atende` | Banco local |
+| `POSTGRES_PASSWORD` | sorteada | Senha do banco. Sorteada só quando falta; ver [Senha do banco](#senha-do-banco) |
 | `CORE_API_TOKEN_ADMIN`, `CORE_API_TOKEN_BUSCA` | sorteados | Quem pode chamar o core-api: administração (aplicativo e linha de comando) e só busca pública (servidor MCP). Ver [ADR 0011](docs/adr/0011-autenticacao-entre-os-servicos.md) |
 | `MCP_SERVER_TOKEN` | sorteado | Quem pode chamar o servidor MCP: serviço do agente, webhook do WhatsApp e linha de comando |
 | `DB_PORT`, `CORE_API_PORT`, `MCP_SERVER_PORT`, `AGENT_PORT`, `WHATSAPP_PORT` | `5432`, `8000`, `8001`, `8002`, `8003` | Portas na sua máquina (só em `127.0.0.1`) |
@@ -116,6 +117,25 @@ Todas ficam no `.env` (que nunca vai para o Git). Os padrões do `.env.example` 
 | `TRANSFERIR_APOS`, `LIMITE_POR_MINUTO` | `2`, `10` | "Não encontrei" seguidos até chamar a equipe; mensagens por minuto de um cliente |
 | `CORE_API_HOSTS` | `localhost,127.0.0.1,core-api` | Valores de `Host` que o core-api aceita |
 | `CORE_API_URL`, `MCP_SERVER_URL` | `http://localhost:8000`, `http://localhost:8001/mcp` | Para onde o agente aponta |
+
+### Senha do banco
+
+`python infra/gerar_tokens.py` sorteia a senha quando ela falta no `.env`. Depois disso ninguém mexe nela, nem o `--trocar`: o Postgres fixa a senha ao criar o volume, e uma senha diferente no `.env` deixaria os serviços sem acesso aos dados.
+
+Quem criou o `.env` antes desta mudança tem a senha de exemplo, que é pública (o comando avisa). Para trocar:
+
+```bash
+# Sem dados para guardar: apaga o banco e sorteia outra senha.
+docker compose down -v
+sed -i.bak 's|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=|' .env && rm .env.bak
+python infra/gerar_tokens.py && docker compose up -d --wait
+
+# Mantendo os dados: troca a senha no banco e depois no .env.
+NOVA=$(python -c "import secrets; print(secrets.token_urlsafe(32))")
+docker compose exec -T db sh -c 'psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<< "ALTER ROLE CURRENT_USER PASSWORD '$NOVA';"
+sed -i.bak "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$NOVA|" .env && rm .env.bak
+docker compose up -d --wait
+```
 
 ### Testes
 
@@ -233,6 +253,22 @@ Cada parte tem um README com mais detalhe: [core-api](services/core-api/README.m
 - **O servidor MCP e o serviço do agente ainda não exigem token.** As rotas da equipe (`/perguntas`, `/conversas`) continuam protegidas só pela porta em `127.0.0.1`. São os próximos PRs.
 - O token não expira e não identifica a pessoa. Trocar: `python infra/gerar_tokens.py --trocar`.
 - O aplicativo lê o token do `.env` do projeto. Ainda não há campo para ele em Configurações.
+
+### Senha do banco sorteada (2026-12-07)
+
+**O que foi feito**
+- O `.env.example` não traz mais senha do banco. `python infra/gerar_tokens.py` sorteia uma quando ela falta.
+- Senha que já existe no `.env` nunca é trocada, nem com `--trocar`.
+- Quem ainda usa a senha de exemplo antiga recebe um aviso a cada execução do comando.
+
+**Como verificar**
+- `pytest tests/test_gerar_tokens.py`: instalação nova, senha que já existe e o aviso.
+
+**Quem já tinha o sistema rodando**
+- Nada muda sozinho. Se o `.env` é anterior a esta mudança, troque a senha seguindo [Senha do banco](#senha-do-banco).
+
+**Limitações conhecidas**
+- O backup do banco e os outros usuários do Postgres não são cobertos: só a senha do usuário da aplicação.
 
 ### Etapa 3: agente no WhatsApp (2026-11-27)
 

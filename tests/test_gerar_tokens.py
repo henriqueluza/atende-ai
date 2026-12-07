@@ -58,6 +58,52 @@ def test_nao_troca_token_que_ja_existe_nem_mexe_no_resto(pasta):
     assert env.read_text(encoding="utf-8") == primeira  # rodar de novo não muda nada
 
 
+@pytest.mark.parametrize("exemplo", ["POSTGRES_USER=atende\nPOSTGRES_PASSWORD=\n", "OUTRA=1\n", ""])
+def test_instalacao_nova_ganha_senha_do_banco_sorteada(tmp_path, exemplo, capsys):
+    (tmp_path / ".env.example").write_text(exemplo, encoding="utf-8")
+    env = tmp_path / ".env"
+
+    assert gerar_tokens.main(["--env", str(env)]) == 0
+
+    valores = _ler(env)
+    senha = valores["POSTGRES_PASSWORD"]
+    assert len(senha) >= 32
+    assert env.read_text(encoding="utf-8").count("POSTGRES_PASSWORD=") == 1
+    assert senha not in {valores[token] for token in gerar_tokens.VARIAVEIS}
+    saida = capsys.readouterr()
+    assert senha not in saida.out + saida.err and "POSTGRES_PASSWORD" in saida.out
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("opcoes", [[], ["--trocar"]])
+def test_senha_do_banco_que_ja_existe_nunca_e_trocada(pasta, opcoes, capsys):
+    """O Postgres fixa a senha ao criar o volume: uma nova no .env trancaria os dados."""
+    env = pasta / ".env"
+    env.write_text("POSTGRES_PASSWORD=a-senha-que-o-volume-conhece\n", encoding="utf-8")
+
+    gerar_tokens.main(["--env", str(env), *opcoes])
+
+    assert _ler(env)["POSTGRES_PASSWORD"] == "a-senha-que-o-volume-conhece"
+    saida = capsys.readouterr()
+    assert "POSTGRES_PASSWORD" not in saida.out and saida.err == ""
+
+
+def test_quem_ainda_usa_a_senha_de_exemplo_e_avisado_sem_que_ela_seja_trocada(pasta, capsys):
+    env = pasta / ".env"
+    env.write_text(f"POSTGRES_PASSWORD={gerar_tokens.SENHA_DE_EXEMPLO}\n", encoding="utf-8")
+
+    for _ in range(2):  # o aviso continua aparecendo enquanto a senha não for trocada
+        assert gerar_tokens.main(["--env", str(env)]) == 0
+        assert _ler(env)["POSTGRES_PASSWORD"] == gerar_tokens.SENHA_DE_EXEMPLO
+        assert "Senha do banco" in capsys.readouterr().err
+
+
+def test_o_exemplo_do_repositorio_nao_traz_senha_do_banco():
+    exemplo = _ler(Path(__file__).parent.parent / ".env.example")
+
+    assert exemplo["POSTGRES_PASSWORD"] == ""
+
+
 def test_trocar_sorteia_tokens_novos_sem_deixar_linha_repetida(pasta):
     env = pasta / ".env"
     env.write_text("CORE_API_TOKEN_ADMIN=antigo\nCORE_API_TOKEN_ADMIN=repetido\n", encoding="utf-8")
