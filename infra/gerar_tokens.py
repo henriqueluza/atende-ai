@@ -1,10 +1,13 @@
-"""Gera no .env os tokens que os serviços exigem de quem os chama (ADR 0011).
+"""Gera no .env os tokens que os serviços exigem (ADR 0011) e a senha do banco.
 
 python infra/gerar_tokens.py            # completa o .env desta pasta
 python infra/gerar_tokens.py --trocar   # sorteia tokens novos (depois: docker compose up -d)
 
 Só escreve o que falta: token que já existe fica como está. O valor nunca é impresso.
 Se o .env ainda não existe, ele nasce como cópia do .env.example.
+
+A senha do banco só é sorteada quando falta, e nem o --trocar mexe nela: o Postgres fixa
+a senha ao criar o volume, e uma senha nova no .env deixaria os serviços sem acesso aos dados.
 """
 
 import argparse
@@ -45,9 +48,45 @@ def completar(env: Path, exemplo: Path, trocar: bool = False) -> list[str]:
             linhas.append(nova)
         escritas.append(variavel)
 
+    if _completar_senha_do_banco(linhas):
+        escritas.append(SENHA_DO_BANCO)
+
     if escritas or not env.exists():
         _gravar(env, "\n".join(linhas) + "\n")
     return escritas
+
+
+SENHA_DO_BANCO = "POSTGRES_PASSWORD"
+TITULO_DA_SENHA = "# --- Senha do banco (sorteada por infra/gerar_tokens.py) ---"
+# A que o .env.example trazia. Está publicada no repositório, então quem ainda a usa é avisado.
+SENHA_DE_EXEMPLO = "troque-esta-senha-local"
+
+
+def _completar_senha_do_banco(linhas: list[str]) -> bool:
+    """Sorteia a senha do banco se ela falta ou está vazia. Nunca troca uma que já existe."""
+    posicoes = [i for i, linha in enumerate(linhas) if _chave(linha) == SENHA_DO_BANCO]
+    if any(_valor(linhas[i]) for i in posicoes):
+        return False
+    nova = f"{SENHA_DO_BANCO}={secrets.token_urlsafe(32)}"
+    if posicoes:
+        linhas[posicoes[0]] = nova
+        for repetida in reversed(posicoes[1:]):
+            del linhas[repetida]
+    else:
+        linhas += ["", TITULO_DA_SENHA, nova]
+    return True
+
+
+def usa_senha_de_exemplo(env: Path) -> bool:
+    """O banco deste .env ainda está com a senha que vinha no exemplo?"""
+    linhas = env.read_text(encoding="utf-8").splitlines()
+    return any(
+        _chave(linha) == SENHA_DO_BANCO and _valor(linha) == SENHA_DE_EXEMPLO for linha in linhas
+    )
+
+
+def _valor(linha: str) -> str:
+    return linha.partition("=")[2].strip().strip("\"'")
 
 
 def _chave(linha: str) -> str:
@@ -81,10 +120,16 @@ def main(argumentos: list[str] | None = None) -> int:
         print(f"Erro: não consegui gravar {env}: {erro.strerror}", file=sys.stderr)
         return 1
     if escritas:
-        print(f"Tokens gravados em {env}: {', '.join(escritas)}.")
+        print(f"Gravado em {env}: {', '.join(escritas)}.")
         print("Se os serviços já estavam no ar, recrie-os: docker compose up -d")
     else:
         print(f"Nada a fazer: os tokens já estão em {env}.")
+    if usa_senha_de_exemplo(env):
+        print(
+            f"Aviso: o banco em {env} ainda usa a senha de exemplo, que é pública. "
+            'Veja como trocar em "Senha do banco" no README.',
+            file=sys.stderr,
+        )
     return 0
 
 

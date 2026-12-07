@@ -15,7 +15,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?copie .env.example para .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copie .env.example para .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?rode python infra/gerar_tokens.py}
       POSTGRES_DB: ${POSTGRES_DB:?copie .env.example para .env}
     ports:
       - "127.0.0.1:${DB_PORT:-5432}:5432"
