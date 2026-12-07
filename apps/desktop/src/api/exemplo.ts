@@ -6,6 +6,9 @@ import { ehTexto, formatoDe } from './formatos';
 import {
   ErroDoServidor,
   type Avaliacao,
+  type Conversa,
+  type MensagemDaConversa,
+  type ResumoDaConversa,
   type DetalheDoDocumento,
   type Documento,
   type ModoDeBusca,
@@ -74,6 +77,105 @@ function acervoInicial(): Registro[] {
     registro(8, { nome: 'promocoes-de-dezembro.txt', visibilidade: 'publico', situacao: 'na_fila', criadoEm: '2026-11-22T08:49:00-03:00' }, []),
   ];
 }
+
+const HORA = 3_600_000;
+const JANELA_DO_WHATSAPP = 24 * HORA; // o WhatsApp só aceita resposta livre até 24h depois da última mensagem do cliente
+const AVISO_DE_PRIVACIDADE =
+  'Oi! Eu sou o atendente virtual do Salão Bela Vista. Guardamos esta conversa só para atender você; para apagá-la, é só pedir aqui.';
+const AVISO_DE_TRANSFERENCIA = 'Conversa transferida para a equipe. Alguém responde por aqui em breve.';
+
+const FONTE_HORARIO = {
+  documento: 'faq-salao.md',
+  trecho: 'Horário de funcionamento\nAbrimos de terça a sábado, das 9h às 19h. Fechamos aos domingos, segundas e feriados.',
+  score: 0.82,
+};
+const FONTE_PRECOS = {
+  documento: 'tabela-de-precos-2026.pdf',
+  trecho: 'Coloração e química\nColoração a partir de R$ 160. Mechas a partir de R$ 280. Progressiva a partir de R$ 220. O valor final depende do comprimento.',
+  score: 0.77,
+};
+const FONTE_SINAL = {
+  documento: 'politica-de-cancelamento.md',
+  trecho: 'Falta sem aviso\nDepois de duas faltas sem aviso, novos agendamentos passam a exigir um sinal de 30% por Pix.',
+  score: 0.64,
+};
+
+/** Conversas fictícias do salão. Os horários são relativos ao "agora" do servidor, para a janela de 24h fazer sentido. */
+function conversasIniciais(agora: number): Conversa[] {
+  type Linha = [MensagemDaConversa['autor'], string, number, MensagemDaConversa['fontes']?];
+  const montar = (numero: number, telefone: string, situacao: Conversa['situacao'], linhas: Linha[]): Conversa => {
+    const mensagens = linhas.map(([autor, texto, atras, fontes]) => ({
+      autor,
+      texto,
+      criadaEm: new Date(agora - atras).toISOString(),
+      fontes: fontes ?? [],
+    }));
+    return {
+      id: `00000000-0000-4000-9000-${String(numero).padStart(12, '0')}`,
+      telefone,
+      situacao,
+      criadaEm: mensagens[0].criadaEm,
+      atualizadaEm: mensagens.at(-1)!.criadaEm,
+      mensagens,
+    };
+  };
+  const min = 60_000;
+  return [
+    montar(1, '•••••••••4821', 'aguardando_humano', [
+      ['sistema', AVISO_DE_PRIVACIDADE, 40 * min],
+      ['cliente', 'Boa tarde! Tenho coloração marcada para sábado, mas preciso passar para quinta. Dá?', 38 * min],
+      ['agente', 'Boa tarde! Não consigo mexer na agenda por aqui. Posso passar para a equipe? Enquanto isso, a coloração começa em R$ 160 e o valor final depende do comprimento.', 37 * min, [FONTE_PRECOS]],
+      ['cliente', 'Pode sim. E se eu remarcar, perco o sinal que já paguei?', 36 * min],
+      ['sistema', AVISO_DE_TRANSFERENCIA, 36 * min],
+      ['cliente', 'Alguém me responde?\nMinha coloração é às 10h de sábado.', 9 * min],
+    ]),
+    montar(2, '•••••••••0377', 'aguardando_humano', [
+      ['sistema', AVISO_DE_PRIVACIDADE, 3 * HORA],
+      ['cliente', 'Vocês fazem o dia da noiva para 3 pessoas no mesmo horário? Seria em janeiro.', 3 * HORA - 2 * min],
+      ['sistema', AVISO_DE_TRANSFERENCIA, 3 * HORA - 3 * min],
+    ]),
+    montar(3, '•••••••••9150', 'com_humano', [
+      ['sistema', AVISO_DE_PRIVACIDADE, 5 * HORA],
+      ['cliente', 'Tenho alergia a amônia. Vocês têm tinta sem amônia?', 5 * HORA - 2 * min],
+      ['sistema', AVISO_DE_TRANSFERENCIA, 5 * HORA - 3 * min],
+      ['humano', 'Oi, Camila! Aqui é a Renata, do salão. Temos sim, uma linha sem amônia. Posso te encaixar para um teste de mecha na quarta?', 4.5 * HORA],
+      ['cliente', 'Pode! De manhã é melhor para mim 🙏', 4.4 * HORA],
+    ]),
+    montar(4, '•••••••••6632', 'com_agente', [
+      ['sistema', AVISO_DE_PRIVACIDADE, 70 * min],
+      ['cliente', 'Que horas vocês abrem amanhã?', 68 * min],
+      ['agente', 'Abrimos de terça a sábado, das 9h às 19h. Fechamos aos domingos, segundas e feriados.', 68 * min, [FONTE_HORARIO]],
+      ['cliente', 'Obrigada!', 66 * min],
+    ]),
+    montar(5, '•••••••••1204', 'com_agente', [
+      ['sistema', AVISO_DE_PRIVACIDADE, 50 * HORA],
+      ['cliente', 'Se eu faltar duas vezes eu preciso pagar sinal?', 50 * HORA - 2 * min],
+      ['agente', 'Sim. Depois de duas faltas sem aviso, novos agendamentos passam a exigir um sinal de 30% por Pix.', 50 * HORA - 3 * min, [FONTE_SINAL]],
+      ['cliente', 'Entendi, vou avisar com antecedência então.', 49 * HORA],
+    ]),
+  ];
+}
+
+const resumoDe = (c: Conversa): ResumoDaConversa => {
+  const ultima = c.mensagens.at(-1);
+  return {
+    id: c.id,
+    telefone: c.telefone,
+    situacao: c.situacao,
+    criadaEm: c.criadaEm,
+    atualizadaEm: c.atualizadaEm,
+    mensagens: c.mensagens.length,
+    ultimaMensagem: ultima ? { autor: ultima.autor, texto: ultima.texto, criadaEm: ultima.criadaEm } : null,
+  };
+};
+
+/** As que aguardam uma pessoa primeiro, depois as mais recentes (a ordem do serviço do atendente). */
+const ordenar = (lista: ResumoDaConversa[]) =>
+  [...lista].sort(
+    (a, b) =>
+      Number(b.situacao === 'aguardando_humano') - Number(a.situacao === 'aguardando_humano') ||
+      b.atualizadaEm.localeCompare(a.atualizadaEm),
+  );
 
 const PARADAS = new Set('a o e de da do das dos em no na nos nas um uma para por com que qual quais como é ser são tem têm vocês voces os as ao à se'.split(' '));
 
@@ -206,8 +308,14 @@ const AVALIACAO: Avaliacao = (() => {
   };
 })();
 
-export function criarServidorDeExemplo(espera = 380): Servidor {
+export function criarServidorDeExemplo(espera = 380, agora: () => number = Date.now): Servidor {
   let acervo = acervoInicial();
+  let conversas = conversasIniciais(agora());
+  const conversa = (id: string) => {
+    const encontrada = conversas.find((c) => c.id === id);
+    if (!encontrada) throw new ErroDoServidor('recusado', 'Conversa não encontrada.');
+    return encontrada;
+  };
   let proximo = acervo.length + 1;
   let avaliacao = AVALIACAO;
   const pausa = () => new Promise((resolver) => setTimeout(resolver, espera));
@@ -307,6 +415,50 @@ export function criarServidorDeExemplo(espera = 380): Servidor {
       if (!fontes.length) return { texto: SEM_RESPOSTA, fontes: [], respondeu: false };
       const corpo = fontes[0].trecho.split('\n').slice(1).join(' ') || fontes[0].trecho;
       return { texto: corpo, fontes, respondeu: true };
+    },
+
+    async listarConversas() {
+      await pausa();
+      return ordenar(conversas.map(resumoDe));
+    },
+
+    async detalharConversa(id) {
+      await pausa();
+      const c = conversa(id);
+      return { ...c, mensagens: c.mensagens.map((m) => ({ ...m, fontes: [...m.fontes] })) };
+    },
+
+    async enviarMensagem(id, texto) {
+      await pausa();
+      const c = conversa(id);
+      if (!texto.trim() || [...texto].length > 4096) {
+        throw new ErroDoServidor('recusado', 'A mensagem precisa ter de 1 a 4096 caracteres.');
+      }
+      const ultimaDoCliente = c.mensagens.findLast((m) => m.autor === 'cliente');
+      if (!ultimaDoCliente || agora() - new Date(ultimaDoCliente.criadaEm).getTime() > JANELA_DO_WHATSAPP) {
+        throw new ErroDoServidor(
+          'recusado',
+          'O WhatsApp não aceitou a mensagem: já passaram 24 horas desde a última mensagem do cliente. Só é possível responder dentro desse prazo.',
+        );
+      }
+      const criada: MensagemDaConversa = { autor: 'humano', texto, criadaEm: new Date(agora()).toISOString(), fontes: [] };
+      c.mensagens.push(criada);
+      c.situacao = 'com_humano';
+      c.atualizadaEm = criada.criadaEm;
+      return { ...criada };
+    },
+
+    async devolverConversa(id) {
+      await pausa();
+      const c = conversa(id);
+      c.situacao = 'com_agente';
+      return resumoDe(c);
+    },
+
+    async excluirConversa(id) {
+      await pausa();
+      conversa(id);
+      conversas = conversas.filter((c) => c.id !== id);
     },
 
     async avaliacao() {

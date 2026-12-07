@@ -104,3 +104,23 @@ def test_k_fora_de_1_a_10_e_recusado_pela_linha_de_comando(capsys):
         main(["ask", "oi", "-k", "50"])
 
     assert "-k" in capsys.readouterr().err
+
+
+@pytest.mark.anyio
+async def test_conversar_simula_o_whatsapp_no_terminal(monkeypatch):
+    from agent import cli
+
+    async def buscar(pergunta, k):
+        return [Fonte("## Horário\n\nAbrimos das 9h às 19h.", "faq.md", 0.6)]
+
+    monkeypatch.setattr(cli, "busca_por_mcp", lambda servidor: buscar)
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    falas = iter(["Que horas abrem?", "atendente", "oi?", ""])
+    saida: list[str] = []
+
+    await cli.conversar(ler=lambda _: next(falas), escrever=saida.append)
+
+    assert saida[1].startswith("atendente> Olá! Sou um atendente virtual")
+    assert saida[2] == "atendente> Abrimos das 9h às 19h."
+    assert "pessoa da equipe" in saida[3]
+    assert saida[4] == "(sem resposta: a conversa está com a equipe)"

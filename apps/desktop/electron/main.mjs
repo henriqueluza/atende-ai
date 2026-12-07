@@ -29,6 +29,11 @@ const METODOS = new Set([
   'detalharDocumento',
   'buscar',
   'perguntarAoAtendente',
+  'listarConversas',
+  'detalharConversa',
+  'enviarMensagem',
+  'devolverConversa',
+  'excluirConversa',
   'avaliacao',
   'rodarAvaliacao',
 ]);

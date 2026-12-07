@@ -71,16 +71,30 @@ services:
       timeout: 3s
       retries: 10
 
-  # O atendente por HTTP: é o que o aplicativo de desktop usa em "Testar atendente".
+  # O atendente por HTTP: "Testar atendente" e "Conversas" do aplicativo de desktop.
   agent:
     <<: *servico-python
     command: uvicorn agent.servico:criar_app --factory --host 0.0.0.0 --port 8002
-    environment:
+    environment: &ambiente-do-agente
       MCP_SERVER_URL: http://mcp-server:8001/mcp
       LLM_PROVIDER: ${LLM_PROVIDER:-fake}
       LLM_MODEL: ${LLM_MODEL:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       SCORE_MINIMO: ${SCORE_MINIMO:-}
+      # As conversas do WhatsApp ficam no mesmo banco, em tabelas próprias.
+      DATABASE_URL: postgresql://db:5432/${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-fake}
+      WHATSAPP_NUMERO_ID: ${WHATSAPP_NUMERO_ID:-}
+      WHATSAPP_TOKEN: ${WHATSAPP_TOKEN:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      WHATSAPP_API_VERSAO: ${WHATSAPP_API_VERSAO:-}
+      NEGOCIO_NOME: ${NEGOCIO_NOME:-}
+      RETENCAO_DIAS: ${RETENCAO_DIAS:-}
+      TRANSFERIR_APOS: ${TRANSFERIR_APOS:-}
+      LIMITE_POR_MINUTO: ${LIMITE_POR_MINUTO:-}
     ports:
       - "127.0.0.1:${AGENT_PORT:-8002}:8002"
     depends_on:
@@ -88,6 +102,26 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # O webhook do WhatsApp. Só sobe com as credenciais: docker compose --profile whatsapp up -d
+  # É o único serviço feito para receber a internet, e mesmo assim a porta fica em 127.0.0.1:
+  # quem expõe é um proxy com HTTPS (ou um túnel) apontado para ela. Ver services/agent/README.md.
+  whatsapp:
+    <<: *servico-python
+    profiles: [whatsapp]
+    # Sem log de acesso: a verificação da Meta traz o token na URL, e ele não pode ir para o log.
+    command: uvicorn agent.whatsapp:criar_app --factory --host 0.0.0.0 --port 8003 --no-access-log
+    environment: *ambiente-do-agente
+    ports:
+      - "127.0.0.1:${WHATSAPP_PORT:-8003}:8003"
+    depends_on:
+      mcp-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health')"]
       interval: 5s
       timeout: 3s
       retries: 10

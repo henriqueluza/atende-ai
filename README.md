@@ -13,7 +13,7 @@ O sistema tem duas metades ligadas por um contrato MCP:
 services/
   core-api/      núcleo: ingestão, extração, RAG
   mcp-server/    ferramentas expostas para agentes
-  agent/         agente (terminal e serviço HTTP; WhatsApp na Etapa 3)
+  agent/         agente (terminal, serviço HTTP e WhatsApp)
 apps/
   desktop/       aplicativo de desktop para quem administra o acervo (Electron)
 exemplos/        documentos de exemplo para ingerir
@@ -32,7 +32,7 @@ docs/
 |---|---|---|
 | 1. Esqueleto de ponta a ponta e contrato MCP | Documento entra, é indexado, e um agente no terminal responde citando a fonte | Implementada, aguardando revisão dos PRs (#10 a #18) |
 | 2. Aprofundar o núcleo de conhecimento | PDF e OCR, pipeline de ingestão, busca híbrida, avaliação no CI, aplicativo de desktop | Implementada, aguardando revisão |
-| 3. Agente no WhatsApp respondendo dúvidas | WhatsApp, histórico de conversa, transferência para humano, LGPD | Não iniciada |
+| 3. Agente no WhatsApp respondendo dúvidas | WhatsApp, histórico de conversa, transferência para humano, LGPD | Implementada com o canal falso e servidor simulado; falta ligar numa conta real da Meta |
 | 4. Ações e documentos pela conversa | Agenda e pagamento por MCP, documentos enviados pelo cliente | Não iniciada |
 
 ## Como rodar
@@ -80,6 +80,17 @@ python -m agent.cli ask "Qual a comissão da equipe?"
 #   Não encontrei essa informação no acervo.
 ```
 
+Para experimentar o atendimento do WhatsApp sem conta na Meta, simule a conversa no terminal. Vale tudo que vale no WhatsApp: o aviso de privacidade, "atendente" e "apagar meus dados".
+
+```bash
+python -m agent.cli conversar
+# você> Qual o horário de funcionamento?
+# atendente> Olá! Sou um atendente virtual e respondo com base nas informações do negócio. (...)
+# atendente> Abrimos de terça a sábado, das 9h às 19h. Fechamos aos domingos, segundas e feriados.
+```
+
+Para ligar no WhatsApp de verdade: [services/agent/README.md](services/agent/README.md#whatsapp).
+
 ### Variáveis de ambiente
 
 Todas ficam no `.env` (que nunca vai para o Git). Os padrões do `.env.example` bastam para rodar.
@@ -87,7 +98,7 @@ Todas ficam no `.env` (que nunca vai para o Git). Os padrões do `.env.example` 
 | Variável | Padrão | Para que serve |
 |---|---|---|
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | ver `.env.example` | Banco local. Troque a senha |
-| `DB_PORT`, `CORE_API_PORT`, `MCP_SERVER_PORT`, `AGENT_PORT` | `5432`, `8000`, `8001`, `8002` | Portas na sua máquina (só em `127.0.0.1`) |
+| `DB_PORT`, `CORE_API_PORT`, `MCP_SERVER_PORT`, `AGENT_PORT`, `WHATSAPP_PORT` | `5432`, `8000`, `8001`, `8002`, `8003` | Portas na sua máquina (só em `127.0.0.1`) |
 | `OCR_PROVIDER`, `OCR_IDIOMA` | `tesseract`, `por` | Leitura de imagem e PDF escaneado. `nenhum` desliga |
 | `BUSCA_MODO`, `BUSCA_PESO_SEMANTICO` | `hibrida`, `0.5` | Modo padrão da busca e quanto vale o embedding na híbrida |
 | `EMBEDDINGS_PROVIDER` | `fake` | `fake` (sem chave) ou `openai` (serviço no formato da API da OpenAI) |
@@ -96,6 +107,11 @@ Todas ficam no `.env` (que nunca vai para o Git). Os padrões do `.env.example` 
 | `LLM_PROVIDER` | `fake` | `fake` (sem chave) ou `anthropic` (Claude redige a resposta) |
 | `LLM_MODEL`, `ANTHROPIC_API_KEY` | `claude-opus-5-5`, vazio | Só para `LLM_PROVIDER=anthropic` |
 | `SCORE_MINIMO` | `0.2` | Trechos com score abaixo disso são ignorados pelo agente. Depende do modelo de embedding |
+| `WHATSAPP_PROVIDER` | `fake` | `fake` (nada é enviado) ou `meta` (API oficial do WhatsApp) |
+| `WHATSAPP_NUMERO_ID`, `WHATSAPP_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | vazio | Só para `WHATSAPP_PROVIDER=meta`. Ver [agent](services/agent/README.md) |
+| `NEGOCIO_NOME` | vazio | Nome que o atendente virtual usa ao se apresentar |
+| `RETENCAO_DIAS` | `30` | Dias que uma conversa fica guardada ([LGPD](docs/lgpd.md)) |
+| `TRANSFERIR_APOS`, `LIMITE_POR_MINUTO` | `2`, `10` | "Não encontrei" seguidos até chamar a equipe; mensagens por minuto de um cliente |
 | `CORE_API_HOSTS` | `localhost,127.0.0.1,core-api` | Valores de `Host` que o core-api aceita |
 | `CORE_API_URL`, `MCP_SERVER_URL` | `http://localhost:8000`, `http://localhost:8001/mcp` | Para onde o agente aponta |
 
@@ -113,31 +129,42 @@ DATABASE_URL_TESTE=postgresql://atende:SUA_SENHA@localhost:5432/atende_teste pyt
 
 ## Arquitetura atual
 
-O que existe de fato ao fim da Etapa 2:
+O que existe de fato ao fim da Etapa 3:
 
 ```mermaid
 flowchart LR
-    dono([Quem administra o acervo])
+    dono([Quem administra o negócio])
+    cliente([Cliente no WhatsApp])
+    meta["WhatsApp<br/>Cloud API da Meta"]
     pessoa([Pessoa no terminal])
 
     subgraph maquina["Na sua máquina"]
         app["aplicativo de desktop<br/>Electron"]
-        cli["agent CLI<br/>ingest / ask / avaliar"]
+        cli["agent CLI<br/>ingest / ask / avaliar / conversar"]
     end
 
     subgraph docker["docker compose"]
-        agente["agent<br/>POST /perguntas"]
+        webhook["whatsapp<br/>POST /webhook (assinado)"]
+        agente["agent<br/>/perguntas · /conversas"]
         llm["LLM<br/>falso (padrão) ou Claude"]
         mcp["mcp-server<br/>buscar_conhecimento(pergunta, k)"]
         core["core-api<br/>documentos · busca · avaliação"]
         fila["fila de ingestão<br/>PDF, OCR, chunking, embeddings"]
-        db[("Postgres + pgvector<br/>documentos, trechos, arquivos")]
+        db[("Postgres + pgvector<br/>documentos, trechos, arquivos<br/>conversas, mensagens")]
     end
 
     dono --> app
     pessoa --> cli
     app -- "administra o acervo<br/>(inclui internos)" --> core
-    app -- "testar atendente" --> agente
+    app -- "testar atendente,<br/>assumir conversas" --> agente
+    cliente <--> meta
+    meta -- "mensagem do cliente" --> webhook
+    webhook -- "resposta" --> meta
+    agente -- "resposta da equipe" --> meta
+    webhook -- "contrato MCP<br/>(só conteúdo público)" --> mcp
+    webhook --> llm
+    webhook --> db
+    agente --> db
     cli -- "ingest, avaliar" --> core
     cli -- "ask" --> mcp
     agente -- "contrato MCP<br/>(só conteúdo público)" --> mcp
@@ -151,6 +178,7 @@ flowchart LR
 Como ler o desenho:
 
 - **Uma pergunta de cliente** (pelo `ask` ou pelo serviço `agent`) passa pelo servidor MCP e chega ao core-api. O servidor MCP é a única porta do atendente para o acervo, e por ela só passa conteúdo `publico`.
+- **Uma mensagem do WhatsApp** chega assinada pela Meta ao serviço `whatsapp`, o único feito para receber a internet. Ele guarda a mensagem, busca pelo mesmo servidor MCP e responde pelo canal. Quando o cliente pede uma pessoa, ou o atendente virtual não sabe responder duas vezes seguidas, a conversa passa para a equipe, que responde pelo aplicativo.
 - **Administrar o acervo** (enviar, listar, excluir, pesquisar em documentos internos, avaliar) é falar direto com o core-api. Não existe ferramenta MCP para isso.
 - **Texto e markdown** são indexados na hora. **PDF e imagem** entram na fila: uma thread do core-api lê o texto (com OCR quando é foto), divide em trechos e gera os embeddings.
 - **A busca** soma duas notas: a semelhança do embedding e a fração das palavras da pergunta presentes no trecho.
@@ -161,6 +189,36 @@ A regra de visibilidade tem três travas independentes, e há teste para cada um
 Cada parte tem um README com mais detalhe: [core-api](services/core-api/README.md), [mcp-server](services/mcp-server/README.md) (o contrato), [agent](services/agent/README.md), [desktop](apps/desktop/README.md), [ml](ml/README.md), [infra](infra/README.md), [tests](tests/README.md).
 
 ## Registro de mudanças
+
+### Etapa 3: agente no WhatsApp (2026-11-27)
+
+**O que foi feito**
+- Canal do WhatsApp pela API oficial (Cloud API da Meta): serviço `whatsapp` com o webhook, assinatura conferida em toda entrega e entrega repetida reconhecida. Canal falso como padrão, sem chave.
+- Histórico de conversa: conversas e mensagens no Postgres; as últimas falas vão ao modelo como contexto, e pergunta de continuação ("E no domingo?") é buscada junto com a anterior.
+- Transferência para humano: a pedido do cliente ("atendente") ou depois de dois "não encontrei" seguidos. A equipe responde e devolve a conversa por `/conversas`, no serviço do agente.
+- LGPD: aviso de privacidade na primeira mensagem, "apagar meus dados" pelo próprio WhatsApp, prazo de guarda com limpeza automática, telefone mascarado para a equipe e logs sem dado pessoal. Detalhes em [docs/lgpd.md](docs/lgpd.md).
+- Aplicativo de desktop: tela **Conversas**, com as que aguardam uma pessoa no topo, histórico com as fontes de cada resposta, resposta da equipe, devolver e apagar.
+- Linha de comando: `conversar` simula o WhatsApp no terminal.
+- Proteções do atendimento: limite de mensagens por minuto por cliente, mensagem longa demais não vai à busca, só texto é aceito.
+
+**Decisões**
+- API oficial da Meta, webhook em serviço separado do que a equipe usa: [ADR 0009](docs/adr/0009-canal-whatsapp.md).
+- Três situações por conversa, regras fixas antes do modelo, ainda sem framework de agente: [ADR 0010](docs/adr/0010-conversas-e-transferencia-para-humano.md).
+
+**Como verificar**
+- `pytest`: o fluxo inteiro tem teste, em memória e no Postgres. `pytest tests/test_whatsapp_ponta_a_ponta.py` entrega notificações assinadas como a Meta envia, passa pelo servidor MCP e pelo core-api de verdade, e confere que documento interno não chega ao cliente.
+- `python -m agent.cli conversar`, com o sistema no ar: perguntar, escrever "atendente", escrever "apagar meus dados".
+- `cd apps/desktop && npm start`, com dados de exemplo ligados em Configurações: a tela Conversas tem uma conversa em cada situação.
+
+**Limitações conhecidas / próximo passo**
+- **Não foi testado contra a Meta de verdade.** Falta uma conta WhatsApp Business e um endereço HTTPS público. O envio e o webhook seguem o formato documentado da Cloud API e foram testados com servidor simulado.
+- **As rotas da equipe continuam sem autenticação**, na porta 8002 presa em `127.0.0.1`. Quem tem acesso à máquina lê as conversas. Só o webhook (porta 8003) deve ser exposto.
+- A equipe só percebe uma transferência com o aplicativo aberto: não há notificação.
+- Depois de 24 horas sem mensagem do cliente, o WhatsApp recusa a resposta da equipe (seria preciso um modelo de mensagem aprovado pela Meta).
+- Só texto: áudio, imagem e documento recebem um pedido para escrever. Documentos enviados pelo cliente são da Etapa 4.
+- Reconhecer "quero uma pessoa" e pergunta de continuação é por palavras, não pelo modelo. A qualidade das respostas no WhatsApp ainda não é medida.
+- Se o serviço do webhook cair enquanto redige uma resposta, aquela mensagem fica sem resposta.
+- Continuam valendo: embedder real não escolhido, Claude nunca executado com chave real, dependências Python sem lock.
 
 ### Etapa 2: núcleo de conhecimento e aplicativo de desktop (2026-11-23)
 

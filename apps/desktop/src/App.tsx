@@ -1,10 +1,11 @@
-import { ChartLine, FileText, Menu as IconeMenu, MessageCircle, Search, Settings } from 'lucide-react';
+import { ChartLine, FileText, Menu as IconeMenu, MessageCircle, MessagesSquare, Search, Settings } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { lembrarOrigem, origemInicial, servidorPara, temPonte, type Origem, type Saude } from './api';
 import { Marca } from './components/Comuns';
 import { ContextoDoApp, irPara, useRota, type Rota } from './contexto';
 import { Atendente } from './screens/Atendente';
+import { Conversas } from './screens/Conversas';
 import { Configuracoes } from './screens/Configuracoes';
 import { Documento } from './screens/Documento';
 import { Documentos } from './screens/Documentos';
@@ -13,6 +14,7 @@ import { Pesquisa } from './screens/Pesquisa';
 import { Qualidade } from './screens/Qualidade';
 
 const NAVEGACAO = [
+  { tela: 'conversas', rotulo: 'Conversas', icone: MessagesSquare },
   { tela: 'documentos', rotulo: 'Documentos', icone: FileText },
   { tela: 'pesquisa', rotulo: 'Pesquisa', icone: Search },
   { tela: 'atendente', rotulo: 'Testar atendente', icone: MessageCircle },
@@ -23,6 +25,8 @@ const NOME_DO_SERVICO = { no_ar: 'no ar', fora_do_ar: 'fora do ar', verificando:
 
 function Tela({ rota }: { rota: Rota }) {
   switch (rota.tela) {
+    case 'conversas':
+      return <Conversas id={rota.id} />;
     case 'documento':
       return <Documento id={rota.id!} />;
     case 'pesquisa':
@@ -45,6 +49,7 @@ export function App() {
   const [saude, definirSaude] = useState<Saude | null>(null);
   const [envio, definirEnvio] = useState<File[] | null>(null);
   const [avisos, definirAvisos] = useState<{ id: number; texto: string }[]>([]);
+  const [aguardando, informarAguardando] = useState<number | null>(null);
   const [menuAberto, abrirMenu] = useState(false);
   const busca = useRef<HTMLInputElement>(null);
   const servidor = useMemo(() => servidorPara(origem), [origem]);
@@ -68,6 +73,7 @@ export function App() {
       pedirEnvio: (arquivos: File[] = []) => definirEnvio(arquivos),
       revisao,
       acervoMudou: () => definirRevisao((antes) => antes + 1),
+      informarAguardando,
     }),
     [servidor, origem, avisar, revisao],
   );
@@ -88,6 +94,26 @@ export function App() {
       clearInterval(relogio);
     };
   }, [servidor]);
+
+  // Contagem do menu: com a tela Conversas aberta ela mesma informa (a cada 5 s); nas outras, confere a cada 15 s.
+  const naTelaDeConversas = rota.tela === 'conversas';
+  useEffect(() => {
+    if (naTelaDeConversas) return;
+    let ativo = true;
+    const conferir = () => {
+      if (document.hidden) return;
+      servidor.listarConversas().then(
+        (lista) => ativo && informarAguardando(lista.filter((c) => c.situacao === 'aguardando_humano').length),
+        () => ativo && informarAguardando(null),
+      );
+    };
+    conferir();
+    const relogio = setInterval(conferir, 15_000);
+    return () => {
+      ativo = false;
+      clearInterval(relogio);
+    };
+  }, [servidor, naTelaDeConversas]);
 
   // Soltar arquivos em qualquer lugar da janela abre o envio. Atalho: Ctrl/Cmd+K vai para a busca.
   useEffect(() => {
@@ -139,6 +165,12 @@ export function App() {
             >
               <Icone aria-hidden="true" />
               {rotulo}
+              {tela === 'conversas' && aguardando ? (
+                <>
+                  <span className="contagem" aria-hidden="true">{aguardando}</span>
+                  <span className="so-leitor">, {aguardando === 1 ? '1 aguarda' : `${aguardando} aguardam`} uma pessoa</span>
+                </>
+              ) : null}
             </a>
           ))}
           <div className="fundo">
@@ -204,7 +236,7 @@ export function App() {
 
         <main className="folha">
           <div className="rolagem">
-            <div className="tela" key={`${rota.tela}:${rota.id ?? ''}:${origem}`}>
+            <div className="tela" key={`${rota.tela}:${rota.tela === 'conversas' ? '' : (rota.id ?? '')}:${origem}`}>
               <Tela rota={rota} />
             </div>
           </div>

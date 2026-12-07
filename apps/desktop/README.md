@@ -1,6 +1,6 @@
 # desktop
 
-Aplicativo de desktop do atende-ai, para quem administra o acervo: enviar documentos, pesquisar, testar o atendente e acompanhar a qualidade da busca. Electron + React + TypeScript.
+Aplicativo de desktop do atende-ai, para quem administra o negócio: acompanhar as conversas do WhatsApp e assumir as que o atendente virtual transferiu, enviar documentos, pesquisar, testar o atendente e acompanhar a qualidade da busca. Electron + React + TypeScript.
 
 ## Como rodar
 
@@ -24,6 +24,7 @@ npm run typecheck && npm test && npm run build
 
 | Tela | O que faz |
 |---|---|
+| Conversas | Conversas do WhatsApp, com as que aguardam uma pessoa no topo e a contagem no menu. Mostra o histórico (cliente, atendente virtual, equipe e avisos do sistema; as fontes de cada resposta do atendente ficam recolhidas), responde como equipe, devolve ao atendente virtual e apaga a conversa (pedido de eliminação de dados, com confirmação). Atualiza sozinha a cada 5 segundos sem perder o texto digitado nem a posição de leitura. O telefone vem mascarado do servidor |
 | Documentos | Lista o acervo com a situação de cada arquivo, envia (botão ou arrastando para a janela), troca a visibilidade e exclui. Atualiza sozinha enquanto houver arquivo na fila |
 | Documento | Trechos indexados, com a página, e as etapas do processamento |
 | Pesquisa | Trechos que o acervo devolve, com a nota e o corte do atendente. Público ou interno; híbrida, por significado ou por palavras |
@@ -31,7 +32,7 @@ npm run typecheck && npm test && npm run build
 | Qualidade da busca | Acerto por execução e perguntas que falharam. "Avaliar de novo" repete o último conjunto |
 | Configurações | Endereço dos três serviços e dados de exemplo |
 
-Com **dados de exemplo** ligado (Configurações), nada é lido nem gravado no servidor. Se o servidor em uso for de uma versão anterior e não tiver alguma função, a tela diz isso em vez de mostrar dado inventado.
+Com **dados de exemplo** ligado (Configurações), nada é lido nem gravado no servidor. As conversas de exemplo são do salão e têm uma em cada situação; uma delas já passou de 24 horas, para mostrar a recusa do WhatsApp ao responder. Se o servidor em uso for de uma versão anterior e não tiver alguma função, a tela diz isso em vez de mostrar dado inventado.
 
 ## Como é por dentro
 
@@ -51,7 +52,7 @@ src/styles/            tokens e CSS (ver docs/design/atende-ai.md)
 | Serviço | Chamadas |
 |---|---|
 | core-api (`8000`) | `GET/POST /documentos`, `POST /documentos/arquivo`, `GET/PATCH/DELETE /documentos/{id}`, `GET /busca`, `GET /avaliacao`, `POST /avaliacao/execucoes` |
-| agent (`8002`) | `POST /perguntas` |
+| agent (`8002`) | `POST /perguntas`, `GET /conversas`, `GET/DELETE /conversas/{id}`, `POST /conversas/{id}/mensagens`, `POST /conversas/{id}/devolver` |
 | os três | `GET /health` |
 
 O formato de cada resposta está em `src/api/tipos.ts`.
@@ -69,4 +70,5 @@ O formato de cada resposta está em `src/api/tipos.ts`.
 - Não há instalador: roda a partir do código. Empacotar (electron-builder ou Forge) e assinar ficam para depois.
 - O conjunto de perguntas da avaliação é enviado pela linha de comando; o aplicativo só repete o último.
 - Sem autenticação, como o resto do sistema.
+- O texto das mensagens vem de clientes: é mostrado sempre como texto puro. A tela não tem como ver o telefone inteiro.
 - A conversa de teste não guarda histórico entre aberturas do app.

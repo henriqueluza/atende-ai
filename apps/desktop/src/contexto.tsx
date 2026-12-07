@@ -3,17 +3,18 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { ErroDoServidor, type Origem, type Servidor } from './api';
 
 export interface Rota {
-  tela: 'documentos' | 'documento' | 'pesquisa' | 'atendente' | 'qualidade' | 'configuracoes';
+  tela: 'conversas' | 'documentos' | 'documento' | 'pesquisa' | 'atendente' | 'qualidade' | 'configuracoes';
   id?: string;
   parametros: URLSearchParams;
 }
 
-const TELAS = new Set(['documentos', 'pesquisa', 'atendente', 'qualidade', 'configuracoes']);
+const TELAS = new Set(['conversas', 'documentos', 'pesquisa', 'atendente', 'qualidade', 'configuracoes']);
 
 export function lerRota(hash: string): Rota {
   const [caminho, consulta = ''] = hash.replace(/^#\/?/, '').split('?');
   const [tela, id] = caminho.split('/');
   const parametros = new URLSearchParams(consulta);
+  if (tela === 'conversas' && id) return { tela: 'conversas', id: decodeURIComponent(id), parametros };
   if (tela === 'documentos' && id) return { tela: 'documento', id: decodeURIComponent(id), parametros };
   if (TELAS.has(tela)) return { tela: tela as Rota['tela'], parametros };
   return { tela: 'documentos', parametros };
@@ -43,6 +44,8 @@ interface App {
   /** Muda a cada alteração no acervo, para as listas recarregarem. */
   revisao: number;
   acervoMudou(): void;
+  /** A tela Conversas informa quantas aguardam uma pessoa, para o menu mostrar a contagem. */
+  informarAguardando(quantas: number | null): void;
 }
 
 export const ContextoDoApp = createContext<App | null>(null);
@@ -89,6 +92,72 @@ export function useConsulta<T>(buscar: () => Promise<T>, dependencias: unknown[]
   }, [recarregar]);
 
   return { ...consulta, recarregar, quandoCarregou };
+}
+
+/**
+ * Busca dados agora e de tempos em tempos (só com a janela visível), sem nunca esvaziar a tela:
+ * o que já chegou fica até chegar algo novo. `igual` evita refazer a tela quando nada mudou.
+ */
+export function useAtualizacao<T>(
+  buscar: () => Promise<T>,
+  dependencias: unknown[],
+  { intervalo = 5000, igual }: { intervalo?: number; igual?: (a: T, b: T) => boolean } = {},
+) {
+  const [dados, definirDados] = useState<T | null>(null);
+  const [erro, definirErro] = useState<ErroDoServidor | null>(null);
+  const [ultimaVez, definirUltimaVez] = useState<Date | null>(null);
+  const rodada = useRef(0);
+  const ocupado = useRef(false);
+  const funcoes = useRef({ buscar, igual });
+  funcoes.current = { buscar, igual };
+
+  const atualizar = useCallback(async () => {
+    if (ocupado.current) return;
+    ocupado.current = true;
+    const esta = rodada.current;
+    try {
+      const novo = await funcoes.current.buscar();
+      if (esta !== rodada.current) return;
+      definirDados((antes) => (antes !== null && funcoes.current.igual?.(antes, novo) ? antes : novo));
+      definirErro(null);
+      definirUltimaVez(new Date());
+    } catch (falha) {
+      if (esta !== rodada.current) return;
+      definirErro(falha instanceof ErroDoServidor ? falha : new ErroDoServidor('erro', 'Algo deu errado ao carregar.'));
+    } finally {
+      if (esta === rodada.current) ocupado.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    rodada.current += 1; // respostas da busca anterior são descartadas
+    ocupado.current = false;
+    definirDados(null);
+    definirErro(null);
+    definirUltimaVez(null);
+    void atualizar();
+    const relogio = setInterval(() => {
+      if (!document.hidden) void atualizar();
+    }, intervalo);
+    const aoVoltar = () => {
+      if (!document.hidden) void atualizar();
+    };
+    document.addEventListener('visibilitychange', aoVoltar);
+    return () => {
+      clearInterval(relogio);
+      document.removeEventListener('visibilitychange', aoVoltar);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [atualizar, intervalo, ...dependencias]);
+
+  /** Põe um dado que já sabemos (ex.: a mensagem que acabamos de enviar), descartando buscas em andamento. */
+  const colocar = useCallback((novo: T) => {
+    rodada.current += 1;
+    ocupado.current = false;
+    definirDados(novo);
+  }, []);
+
+  return { dados, erro, ultimaVez, atualizar, colocar };
 }
 
 export function mensagemDe(falha: unknown): string {

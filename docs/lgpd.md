@@ -1,0 +1,58 @@
+# Dados pessoais no atendimento pelo WhatsApp (LGPD)
+
+Este documento descreve o que o sistema faz com dados pessoais. Ele não substitui a avaliação jurídica de quem usa o sistema: o negócio que atende os clientes é o **controlador** e precisa, no mínimo, de uma política de privacidade própria e de um canal de contato do encarregado.
+
+## O que é guardado
+
+| Dado | Onde | Por quê |
+|---|---|---|
+| Telefone do cliente | tabela `conversas` | Sem ele não há como responder |
+| Texto das mensagens (cliente, atendente virtual, equipe) | tabela `mensagens` | Dar contexto à conversa e deixar a equipe assumir |
+| Trechos do acervo usados em cada resposta | tabela `mensagens` | A equipe confere de onde veio a resposta |
+| Identificador da mensagem no WhatsApp | tabela `mensagens` | Reconhecer entrega repetida |
+
+O que **não** é guardado: nome do perfil, foto, áudio, imagem, localização ou qualquer outro arquivo. Mensagem que não é texto é registrada só como "(mensagem que não é texto)".
+
+## O que o cliente fica sabendo
+
+A primeira resposta de toda conversa é um aviso: quem está respondendo é um atendente virtual, a conversa fica guardada por um número de dias, e como falar com uma pessoa ou apagar os dados. O texto está em `aviso_de_privacidade` (`services/agent/agent/atendimento.py`).
+
+## Prazo de guarda
+
+`RETENCAO_DIAS` (padrão 30). De hora em hora o serviço apaga as mensagens mais antigas que o prazo e as conversas paradas há mais tempo que ele. Depois disso, um novo contato do mesmo telefone é uma conversa nova, com novo aviso.
+
+## Direitos do titular
+
+| Direito | Como é atendido |
+|---|---|
+| Eliminação | O cliente escreve "apagar meus dados" e a conversa inteira é apagada na hora, em qualquer situação. A equipe faz o mesmo pelo aplicativo ("Apagar conversa") ou por `DELETE /conversas/{id}` |
+| Acesso | `GET /conversas/{id}` devolve tudo que existe sobre a conversa. A entrega ao cliente é feita pela equipe |
+| Revisão por pessoa | O cliente escreve "atendente" e a conversa passa para a equipe |
+| Informação | O aviso da primeira mensagem |
+
+## Quem mais recebe os dados (operadores)
+
+| Operador | O que recebe | Quando |
+|---|---|---|
+| Meta (WhatsApp) | Telefone e todas as mensagens | Sempre: é o canal |
+| Anthropic | A pergunta, as últimas 6 falas da conversa e os trechos do acervo. **Não** recebe o telefone | Só com `LLM_PROVIDER=anthropic` |
+| Serviço de embeddings | O texto da pergunta | Só com `EMBEDDINGS_PROVIDER=openai` |
+
+Com os padrões (`fake`), nada sai da máquina além do WhatsApp.
+
+## Cuidados no código
+
+- **Logs sem dado pessoal:** os registros identificam a conversa pelo id interno. Telefone, texto de mensagem e credenciais não são escritos, e há teste para isso nos pontos de falha.
+- **Telefone mascarado para a equipe:** as rotas `/conversas` devolvem só os quatro últimos dígitos. A equipe responde pelo sistema e não precisa do número.
+- **Entrada autenticada:** o webhook só processa o que vem assinado pela Meta.
+- **Documento interno não chega ao cliente:** o atendente continua enxergando o acervo só pelo servidor MCP, que fixa `visibilidade=publico`. Há teste de vazamento pelo caminho do WhatsApp.
+- **Limite por cliente:** acima de `LIMITE_POR_MINUTO` mensagens por minuto, as mensagens são ignoradas e não são guardadas. A contagem fica só na memória do serviço, por um minuto.
+
+## O que falta
+
+- **Sem autenticação nas rotas da equipe.** `/conversas` fica na porta 8002, presa em `127.0.0.1`: quem tem acesso à máquina lê as conversas. Precisa de login antes de qualquer uso fora de um computador só.
+- **Sem criptografia própria.** As mensagens ficam em texto no Postgres. A proteção em repouso depende do disco e do banco de quem hospeda.
+- **O backup do banco não é coberto** pela limpeza nem pelo "apagar meus dados".
+- **Sem registro de quem da equipe leu ou respondeu** cada conversa.
+- **Dado sensível escrito pelo cliente** (saúde, por exemplo) é guardado como qualquer mensagem e, com o Claude ligado, enviado à Anthropic.
+- A base legal de cada tratamento (execução de contrato, legítimo interesse, consentimento) é decisão do controlador e não está definida aqui.

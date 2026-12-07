@@ -5,6 +5,7 @@
 const LIMITE_NOME = 200;
 const LIMITE_CONTEUDO = 1_000_000;
 const LIMITE_PERGUNTA = 500;
+const LIMITE_MENSAGEM = 4096;
 const LIMITE_ARQUIVO = 20 * 1024 * 1024;
 const TEMPO_LIMITE_MS = 60_000;
 const VISIBILIDADES = new Set(['publico', 'interno']);
@@ -64,14 +65,22 @@ function texto(valor, nome, maximo) {
   return valor;
 }
 
+/** Mensagem de equipe: 1 a 4096 caracteres (como o servidor conta, em pontos de código), não só espaços. */
+function mensagem(valor) {
+  if (typeof valor !== 'string' || valor.trim().length === 0 || [...valor].length > LIMITE_MENSAGEM) {
+    throw new ErroBackend('invalido', `A mensagem precisa ter de 1 a ${LIMITE_MENSAGEM} caracteres.`);
+  }
+  return valor;
+}
+
 function visibilidade(valor) {
   if (!VISIBILIDADES.has(valor)) throw new ErroBackend('invalido', 'Visibilidade inválida.');
   return valor;
 }
 
-function identificador(valor) {
+function identificador(valor, de = 'documento') {
   if (typeof valor !== 'string' || !UUID.test(valor)) {
-    throw new ErroBackend('invalido', 'Identificador de documento inválido.');
+    throw new ErroBackend('invalido', `Identificador de ${de} inválido.`);
   }
   return valor;
 }
@@ -116,6 +125,10 @@ export function criarBackend(enderecos, buscarNaRede = fetch) {
     const detalhe = corpo && typeof corpo.detail === 'string' ? corpo.detail.slice(0, 300) : null;
     if (resposta.status === 503) {
       throw new ErroBackend('fora_do_ar', detalhe ?? 'Serviço temporariamente indisponível.');
+    }
+    // 502 do agente: o WhatsApp recusou o envio e o detail diz por quê (por exemplo, passou de 24h).
+    if (resposta.status === 502 && detalhe) {
+      throw new ErroBackend('recusado', detalhe);
     }
     if (resposta.status >= 400 && resposta.status < 500) {
       throw new ErroBackend('recusado', detalhe ?? `O servidor recusou o pedido (HTTP ${resposta.status}).`);
@@ -219,6 +232,39 @@ export function criarBackend(enderecos, buscarNaRede = fetch) {
         ...json({ pergunta: texto(pedido?.pergunta, 'pergunta', LIMITE_PERGUNTA) }),
         planejado: true,
       });
+    },
+
+    async listarConversas() {
+      const dados = await pedir(enderecos.agente, '/conversas', { planejado: true });
+      return Array.isArray(dados?.conversas) ? dados.conversas : [];
+    },
+
+    async detalharConversa(id) {
+      return pedir(enderecos.agente, `/conversas/${identificador(id, 'conversa')}`, { planejado: true });
+    },
+
+    async enviarMensagem(pedido) {
+      const id = identificador(pedido?.id, 'conversa');
+      return pedir(enderecos.agente, `/conversas/${id}/mensagens`, {
+        ...json({ texto: mensagem(pedido?.texto) }),
+        planejado: true,
+      });
+    },
+
+    async devolverConversa(id) {
+      return pedir(enderecos.agente, `/conversas/${identificador(id, 'conversa')}/devolver`, {
+        ...json({}),
+        planejado: true,
+      });
+    },
+
+    /** Pedido de eliminação de dados do cliente: apaga a conversa e as mensagens. */
+    async excluirConversa(id) {
+      await pedir(enderecos.agente, `/conversas/${identificador(id, 'conversa')}`, {
+        method: 'DELETE',
+        planejado: true,
+      });
+      return null;
     },
 
     async avaliacao() {
