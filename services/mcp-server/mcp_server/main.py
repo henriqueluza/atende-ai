@@ -17,6 +17,8 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from mcp_server.autenticacao import Autenticacao, token_do_ambiente
+
 log = logging.getLogger("mcp_server")
 
 # Este servidor atende o agente, que fala com o público. Não existe caminho no código que
@@ -77,13 +79,7 @@ def cliente_do_core_api(ambiente: Mapping[str, str] | None = None) -> httpx.Asyn
     deve ser entregue a este serviço: é por aqui que o atendente chega ao acervo.
     """
     ambiente = os.environ if ambiente is None else ambiente
-    token = ambiente.get("CORE_API_TOKEN_BUSCA") or ""
-    simples = token.isascii() and token.isprintable() and " " not in token
-    if len(token) < 32 or not simples:
-        raise RuntimeError(
-            "CORE_API_TOKEN_BUSCA precisa ter pelo menos 32 caracteres, sem espaço nem acento. "
-            "Gere os tokens com: python infra/gerar_tokens.py"
-        )
+    token = token_do_ambiente("CORE_API_TOKEN_BUSCA", ambiente)
     return httpx.AsyncClient(
         base_url=ambiente.get("CORE_API_URL") or "http://localhost:8000",
         timeout=10,
@@ -91,8 +87,22 @@ def cliente_do_core_api(ambiente: Mapping[str, str] | None = None) -> httpx.Asyn
     )
 
 
-def criar_app() -> Starlette:
-    core_api = cliente_do_core_api()
+def token_do_atendente(ambiente: Mapping[str, str] | None = None) -> str:
+    """O token que este servidor exige de quem o chama. Sem ele o servidor não sobe."""
+    ambiente = os.environ if ambiente is None else ambiente
+    token = token_do_ambiente("MCP_SERVER_TOKEN", ambiente)
+    if token == ambiente.get("CORE_API_TOKEN_BUSCA"):
+        raise RuntimeError(
+            "MCP_SERVER_TOKEN e CORE_API_TOKEN_BUSCA precisam ser diferentes: um é de quem "
+            "chama este servidor, o outro é o que ele usa para chamar o núcleo."
+        )
+    return token
+
+
+def criar_app(core_api: httpx.AsyncClient | None = None, token: str | None = None) -> Starlette:
+    """Sem argumentos, lê a configuração do ambiente. Os testes passam um núcleo simulado."""
+    token = token or token_do_atendente()
+    core_api = core_api or cliente_do_core_api()
     # Só atende quem chama por um destes nomes (proteção contra DNS rebinding). "mcp-server" é
     # o nome deste serviço dentro do docker compose: é por ele que o serviço do agente chega.
     hosts = (os.environ.get("MCP_SERVER_HOSTS") or "localhost,127.0.0.1,mcp-server").split(",")
@@ -102,6 +112,9 @@ def criar_app() -> Starlette:
         allowed_origins=[f"http://{host}:*" for host in hosts],
     )
     # Sem estado entre chamadas e resposta em JSON: é o modo mais simples de operar e testar.
-    return criar_servidor(core_api).streamable_http_app(
+    app = criar_servidor(core_api).streamable_http_app(
         stateless_http=True, json_response=True, transport_security=seguranca
     )
+    # Todo pedido passa pela autenticação antes de chegar ao MCP (menos /health).
+    app.add_middleware(Autenticacao, token=token)
+    return app

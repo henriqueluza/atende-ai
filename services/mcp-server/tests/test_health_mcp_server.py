@@ -11,9 +11,9 @@ def test_health_responde_ok():
     assert resposta.json() == {"status": "ok"}
 
 
-def test_so_atende_host_conhecido():
+def test_so_atende_host_conhecido(como_atendente):
     chamada = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-    cabecalhos = {"accept": "application/json, text/event-stream"}
+    cabecalhos = {"accept": "application/json, text/event-stream"} | como_atendente
 
     with TestClient(criar_app(), base_url="http://mcp-server:8001") as do_compose:
         aceito = do_compose.post("/mcp", json=chamada, headers=cabecalhos)

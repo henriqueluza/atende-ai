@@ -18,8 +18,8 @@ def anyio_backend():
 
 @pytest.fixture(scope="session")
 def tokens_de_teste() -> dict[str, str]:
-    """Tokens do core-api sorteados a cada execução: nenhum valor fixo fica no repositório."""
-    return {"admin": secrets.token_urlsafe(32), "busca": secrets.token_urlsafe(32)}
+    """Tokens sorteados a cada execução: nenhum valor fixo fica no repositório."""
+    return {nome: secrets.token_urlsafe(32) for nome in ("admin", "busca", "mcp")}
 
 
 @pytest.fixture(autouse=True)
@@ -27,6 +27,7 @@ def tokens_no_ambiente(monkeypatch, tokens_de_teste):
     """Como no .env de quem roda o sistema: os serviços leem os tokens do ambiente."""
     monkeypatch.setenv("CORE_API_TOKEN_ADMIN", tokens_de_teste["admin"])
     monkeypatch.setenv("CORE_API_TOKEN_BUSCA", tokens_de_teste["busca"])
+    monkeypatch.setenv("MCP_SERVER_TOKEN", tokens_de_teste["mcp"])
 
 
 @pytest.fixture
@@ -39,6 +40,12 @@ def como_admin(tokens_de_teste) -> dict[str, str]:
 def como_busca(tokens_de_teste) -> dict[str, str]:
     """Cabeçalho do servidor MCP: só a busca no conteúdo público."""
     return {"Authorization": f"Bearer {tokens_de_teste['busca']}"}
+
+
+@pytest.fixture
+def como_atendente(tokens_de_teste) -> dict[str, str]:
+    """Cabeçalho de quem chama o servidor MCP: serviço do agente, webhook e linha de comando."""
+    return {"Authorization": f"Bearer {tokens_de_teste['mcp']}"}
 
 
 @pytest.fixture

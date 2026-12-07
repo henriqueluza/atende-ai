@@ -21,7 +21,7 @@ O código está em `mcp_server/main.py`. Testes: `pytest services/mcp-server` (c
 | Protocolo | MCP, transporte Streamable HTTP |
 | Endereço local | `http://localhost:8001/mcp` |
 | Estado | Sem sessão: cada chamada é independente |
-| Autenticação | Para chamar este servidor, ainda nenhuma (a porta só abre em `127.0.0.1`). Para chamar o core-api, ele usa o token de busca, que só alcança conteúdo público ([ADR 0011](../../docs/adr/0011-autenticacao-entre-os-servicos.md)) |
+| Autenticação | Quem chama este servidor envia `Authorization: Bearer` com o `MCP_SERVER_TOKEN`; sem ele a resposta é `401`. Para chamar o core-api, ele usa o token de busca, que só alcança conteúdo público ([ADR 0011](../../docs/adr/0011-autenticacao-entre-os-servicos.md)) |
 
 ## Regra de visibilidade
 
@@ -106,5 +106,6 @@ A decisão sobre este formato está em [ADR 0001](../../docs/adr/0001-contrato-m
 | Variável | Padrão | Para que serve |
 |---|---|---|
 | `CORE_API_URL` | `http://localhost:8000` | Onde está o núcleo |
+| `MCP_SERVER_TOKEN` | obrigatório | Token que este servidor exige de quem o chama (o atendente). Pelo menos 32 caracteres e diferente do `CORE_API_TOKEN_BUSCA`. Sem ele o servidor não sobe |
 | `CORE_API_TOKEN_BUSCA` | obrigatório | Token que o núcleo exige. Só permite buscar no conteúdo público. Sem ele o servidor não sobe. Nunca coloque aqui o token de administração |
 | `MCP_SERVER_HOSTS` | `localhost,127.0.0.1,mcp-server` | Valores de `Host` aceitos. Outro `Host` recebe 421 (proteção contra DNS rebinding) |
