@@ -38,7 +38,8 @@ def test_cria_o_env_a_partir_do_exemplo_com_tokens_que_o_core_api_aceita(pasta, 
     saida = capsys.readouterr().out
     for variavel in gerar_tokens.VARIAVEIS:
         assert len(valores[variavel]) >= 32 and valores[variavel] not in saida
-    assert len({valores[variavel] for variavel in gerar_tokens.VARIAVEIS}) == 3  # todos diferentes
+    diferentes = {valores[variavel] for variavel in gerar_tokens.VARIAVEIS}
+    assert len(diferentes) == len(gerar_tokens.VARIAVEIS)
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
 
 
