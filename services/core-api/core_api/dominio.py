@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import Any, Protocol
 
 
 class AcervoIndisponivel(Exception):
@@ -25,6 +25,14 @@ class Situacao(StrEnum):
     INDEXANDO = "indexando"
     INDEXADO = "indexado"
     FALHOU = "falhou"
+
+
+class Modo(StrEnum):
+    """Como a busca compara a pergunta com os trechos. Ver ADR 0007."""
+
+    SEMANTICA = "semantica"  # só o embedding
+    PALAVRAS = "palavras"  # só as palavras em comum
+    HIBRIDA = "hibrida"  # os dois, somados com peso
 
 
 @dataclass(frozen=True)
@@ -83,12 +91,14 @@ class ResultadoBusca:
 
 @dataclass(frozen=True)
 class Consulta:
-    """Tudo o que o repositório precisa para buscar."""
+    """Tudo o que o repositório precisa para buscar. `peso` é a parte do embedding na híbrida."""
 
     pergunta: str
     embedding: list[float]
     k: int
     visibilidade: Visibilidade
+    modo: Modo = Modo.SEMANTICA
+    peso: float = 0.5
 
 
 class Embedder(Protocol):
@@ -144,4 +154,12 @@ class Repositorio(Protocol):
 
     def retomar_interrompidos(self) -> int:
         """Devolve à fila o que ficou pela metade quando o serviço parou."""
+        ...
+
+    # --- avaliações da busca ---
+
+    def guardar_avaliacao(self, dados: dict[str, Any]) -> None: ...
+
+    def avaliacoes(self) -> list[dict[str, Any]]:
+        """Da mais antiga para a mais nova."""
         ...
