@@ -50,7 +50,7 @@ Com os padrões (`fake`), nada sai da máquina além do WhatsApp.
 
 ## O que falta
 
-- **Sem autenticação nas rotas da equipe.** `/conversas` fica na porta 8002, presa em `127.0.0.1`: quem tem acesso à máquina lê as conversas. Precisa de login antes de qualquer uso fora de um computador só.
+- **Sem login por pessoa nas rotas da equipe.** `/conversas` exige um token ([ADR 0011](adr/0011-autenticacao-entre-os-servicos.md)) e fica na porta 8002, presa em `127.0.0.1`. O token é um só para a equipe toda: quem lê o `.env` lê as conversas, e não há registro de quem leu ou respondeu. Precisa de login antes de qualquer uso fora de um computador só.
 - **Sem criptografia própria.** As mensagens ficam em texto no Postgres. A proteção em repouso depende do disco e do banco de quem hospeda.
 - **O backup do banco não é coberto** pela limpeza nem pelo "apagar meus dados".
 - **Sem registro de quem da equipe leu ou respondeu** cada conversa.
