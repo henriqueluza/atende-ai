@@ -65,6 +65,7 @@ curl -X POST 'localhost:8000/documentos/arquivo?nome=precos.pdf&visibilidade=pub
 | `repositorio_memoria.py` | Armazenamento em memória, usado nos testes e quando não há `DATABASE_URL` |
 | `repositorio_postgres.py` | Armazenamento em Postgres + pgvector, a consulta híbrida ([ADR 0007](../../docs/adr/0007-busca-hibrida.md)) e a fila. O filtro de visibilidade está no SQL |
 | `config.py` | Lê as variáveis de ambiente e escolhe repositório e embedder |
+| `log_de_acesso.py` | Tira a pergunta do cliente da linha que o servidor escreve a cada chamada |
 | `autenticacao.py` | Confere o token de quem chama e o que cada token alcança ([ADR 0011](../../docs/adr/0011-autenticacao-entre-os-servicos.md)) |
 | `main.py` | Rotas HTTP e validação da entrada |
 

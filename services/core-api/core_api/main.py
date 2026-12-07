@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from core_api import log_de_acesso
 from core_api.acervo import Acervo, DocumentoVazio
 from core_api.autenticacao import Autenticacao, Tokens, tokens_do_ambiente
 from core_api.avaliacao import PerguntaDeTeste, avaliar
@@ -163,6 +164,8 @@ def criar_app(
             trabalhador.parar()
 
     app = FastAPI(title="atende-ai core-api", lifespan=ciclo)
+    # A pergunta do cliente vai na URL da busca: ela não pode ficar no log de acesso.
+    log_de_acesso.instalar()
     # Todo pedido passa pela autenticação antes de chegar a uma rota (menos /health).
     app.add_middleware(Autenticacao, tokens=tokens)
     # Recusa requisição com Host desconhecido. Sem isso, uma página maliciosa aberta no

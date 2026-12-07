@@ -42,7 +42,7 @@ Com os padrões (`fake`), nada sai da máquina além do WhatsApp.
 
 ## Cuidados no código
 
-- **Logs sem dado pessoal:** os registros identificam a conversa pelo id interno. Telefone, texto de mensagem e credenciais não são escritos, e há teste para isso nos pontos de falha.
+- **Logs sem dado pessoal:** os registros identificam a conversa pelo id interno. Telefone, texto de mensagem e credenciais não são escritos, e há teste para isso nos pontos de falha. O log de acesso do core-api registra a chamada de busca sem a pergunta.
 - **Telefone mascarado para a equipe:** as rotas `/conversas` devolvem só os quatro últimos dígitos. A equipe responde pelo sistema e não precisa do número.
 - **Entrada autenticada:** o webhook só processa o que vem assinado pela Meta.
 - **Documento interno não chega ao cliente:** o atendente continua enxergando o acervo só pelo servidor MCP, que fixa `visibilidade=publico`. Há teste de vazamento pelo caminho do WhatsApp.
