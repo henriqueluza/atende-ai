@@ -27,7 +27,7 @@ class Sistema:
 
 
 @pytest.fixture(params=["memoria", "postgres"])
-def sistema(request) -> Sistema:
+def sistema(request, como_admin, como_busca) -> Sistema:
     """Cada teste roda duas vezes: com o acervo em memória e no Postgres + pgvector."""
     embedder = EmbedderFalso()
     if request.param == "memoria":
@@ -37,9 +37,10 @@ def sistema(request) -> Sistema:
         repositorio = RepositorioPostgres(url, embedder.dimensao)
         repositorio.preparar()
     app = criar_app(Acervo(repositorio, embedder))
-    para_o_core_api = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://core-api"
-    )
+    # Cada um com o token que tem em produção: o servidor MCP só com o de busca.
+    em_memoria = httpx.ASGITransport(app=app)
+    endereco = "http://core-api"
+    para_o_core_api = httpx.AsyncClient(transport=em_memoria, base_url=endereco, headers=como_busca)
     mcp = criar_servidor(para_o_core_api)
-    core_api = TestClient(app, base_url="http://localhost")
+    core_api = TestClient(app, base_url="http://localhost", headers=como_admin)
     return Sistema(core_api=core_api, mcp=mcp, buscar=busca_por_mcp(mcp))

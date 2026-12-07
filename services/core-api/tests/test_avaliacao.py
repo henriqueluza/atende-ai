@@ -39,8 +39,8 @@ def test_avaliar_conta_acertos_posicao_e_mrr(acervo):
     assert all(d["primeiro"] != "custos.md" for d in execucao["detalhe"])
 
 
-def test_api_guarda_as_execucoes_e_repete_o_ultimo_conjunto(acervo):
-    api = TestClient(criar_app(acervo), base_url="http://localhost")
+def test_api_guarda_as_execucoes_e_repete_o_ultimo_conjunto(acervo, como_admin):
+    api = TestClient(criar_app(acervo), base_url="http://localhost", headers=como_admin)
 
     assert api.get("/avaliacao").json() == {"k": 3, "execucoes": [], "perguntas": []}
     assert api.post("/avaliacao/execucoes", json={}).status_code == 422  # ainda sem conjunto
@@ -61,8 +61,8 @@ def test_api_guarda_as_execucoes_e_repete_o_ultimo_conjunto(acervo):
     assert len(historico["perguntas"]) == 3 and historico["perguntas"][2]["posicao"] == 1
 
 
-def test_api_recusa_versao_com_caracteres_estranhos(acervo):
-    api = TestClient(criar_app(acervo), base_url="http://localhost")
+def test_api_recusa_versao_com_caracteres_estranhos(acervo, como_admin):
+    api = TestClient(criar_app(acervo), base_url="http://localhost", headers=como_admin)
     corpo = {"perguntas": PERGUNTAS, "versao": "<script>"}
 
     assert api.post("/avaliacao/execucoes", json=corpo).status_code == 422

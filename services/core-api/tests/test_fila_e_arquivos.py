@@ -24,8 +24,8 @@ def acervo():
 
 
 @pytest.fixture
-def api(acervo):
-    return TestClient(criar_app(acervo), base_url="http://localhost")
+def api(acervo, como_admin):
+    return TestClient(criar_app(acervo), base_url="http://localhost", headers=como_admin)
 
 
 def _enviar(api, nome, conteudo, visibilidade="publico"):
@@ -174,10 +174,11 @@ def test_reenviar_o_mesmo_nome_substitui_o_documento_anterior(api, acervo):
     assert "R$ 95" in _buscar(api, "corte feminino")[0]["trecho"]
 
 
-def test_o_trabalhador_processa_a_fila_sozinho(acervo):
+def test_o_trabalhador_processa_a_fila_sozinho(acervo, como_admin):
     import time
 
-    with TestClient(criar_app(acervo, processar_fila=True), base_url="http://localhost") as api:
+    app = criar_app(acervo, processar_fila=True)
+    with TestClient(app, base_url="http://localhost", headers=como_admin) as api:
         _enviar(api, "precos.pdf", PRECOS)
         for _ in range(100):
             [documento] = api.get("/documentos").json()["documentos"]
