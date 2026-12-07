@@ -1,6 +1,6 @@
 # agent
 
-Agente de atendimento: um cliente MCP que busca trechos no acervo público e pede a um LLM a resposta, sempre citando a fonte. Roda no terminal e como serviço HTTP (é o que o aplicativo de desktop usa). O WhatsApp entra na Etapa 3.
+Agente de atendimento: um cliente MCP que busca trechos no acervo público e pede a um LLM a resposta, sempre citando a fonte. Roda no terminal, como serviço HTTP (é o que o aplicativo de desktop usa) e no WhatsApp.
 
 ## Como usar
 
@@ -47,14 +47,84 @@ ANTHROPIC_API_KEY=sua-chave
 |---|---|
 | `atendente.py` | O fluxo do agente: buscar pelo MCP e pedir a resposta ao LLM |
 | `llm.py` | Interface `LLM`, o `LLMFalso` e o `LLMClaude` ([ADR 0004](../../docs/adr/0004-llm-do-agente.md)) |
-| `cli.py` | Comandos `ingest`, `ask` e `avaliar` |
-| `servico.py` | O atendente por HTTP: `POST /perguntas` e `GET /health` |
+| `cli.py` | Comandos `ingest`, `ask`, `avaliar` e `conversar` |
+| `servico.py` | O serviço do agente (porta 8002): `POST /perguntas`, as rotas `/conversas` da equipe e `GET /health` |
+| `whatsapp.py` | O webhook do WhatsApp (porta 8003): `GET` e `POST /webhook` e `GET /health` ([ADR 0009](../../docs/adr/0009-canal-whatsapp.md)) |
+| `canal.py` | Interface `Canal`, o `CanalFalso`, o `CanalWhatsApp` e a leitura do que a Meta envia |
+| `atendimento.py` | O que fazer com cada mensagem: aviso de privacidade, histórico, transferência, apagar dados ([ADR 0010](../../docs/adr/0010-conversas-e-transferencia-para-humano.md)) |
+| `conversas.py`, `conversas_memoria.py`, `conversas_postgres.py` | O que é guardado de cada conversa e onde |
+| `config.py` | Monta o atendimento a partir do `.env` |
 
 Dois caminhos diferentes, de propósito:
 
 - **`ask` passa pelo servidor MCP**, como qualquer agente. Por ali só existe conteúdo público.
 - **`ingest` fala direto com o core-api.** Enviar documento é tarefa de quem administra o acervo, não do agente que conversa com o público, então não existe ferramenta MCP para isso.
 
-O CLI lê do `.env` só as variáveis desta tabela e `ANTHROPIC_API_KEY`.
+O CLI lê do `.env` só as variáveis destas tabelas e `ANTHROPIC_API_KEY`.
+
+## WhatsApp
+
+### Experimentar sem conta na Meta
+
+```bash
+python -m agent.cli conversar
+```
+
+É o mesmo fluxo, com o canal falso: o aviso de privacidade na primeira mensagem, o histórico, "atendente" para chamar uma pessoa e "apagar meus dados". As conversas ficam só na memória do comando.
+
+### O que acontece com cada mensagem
+
+1. Na primeira mensagem, o cliente recebe o aviso de privacidade e depois a resposta.
+2. "apagar meus dados" apaga a conversa inteira na hora, em qualquer situação.
+3. "atendente", "humano" ou "falar com alguém" transfere para a equipe. Dois "não encontrei" seguidos também.
+4. Com a equipe, o atendente virtual fica calado e as mensagens são guardadas. A equipe responde e devolve pelo aplicativo de desktop, na tela Conversas.
+5. O que não é texto recebe um pedido para escrever. Cumprimento e agradecimento têm resposta pronta.
+
+### Rotas da equipe (porta 8002)
+
+| Rota | O que faz |
+|---|---|
+| `GET /conversas` | Lista, com as que aguardam uma pessoa primeiro. O telefone vem mascarado |
+| `GET /conversas/{id}` | A conversa inteira, com as fontes de cada resposta do atendente virtual |
+| `POST /conversas/{id}/mensagens` | A equipe responde (`{"texto": "..."}`). A conversa passa a `com_humano`. `502` se o WhatsApp recusar |
+| `POST /conversas/{id}/devolver` | Devolve ao atendente virtual |
+| `DELETE /conversas/{id}` | Apaga a conversa e as mensagens |
+
+Estas rotas não têm autenticação: a porta 8002 fica presa em `127.0.0.1` e **não deve ser exposta**.
+
+### Ligar numa conta real
+
+Precisa de uma conta no [Meta for Developers](https://developers.facebook.com/) com o produto WhatsApp e de um endereço HTTPS público.
+
+1. No painel da Meta, copie o **Phone number ID**, gere um **token de acesso** e copie o **App secret** (Configurações do app > Básico). Invente um token de verificação com 16 caracteres ou mais (`openssl rand -hex 24`).
+2. Coloque no `.env`:
+
+   ```
+   WHATSAPP_PROVIDER=meta
+   WHATSAPP_NUMERO_ID=...
+   WHATSAPP_TOKEN=...
+   WHATSAPP_APP_SECRET=...
+   WHATSAPP_VERIFY_TOKEN=...
+   NEGOCIO_NOME=Nome do seu negócio
+   ```
+
+3. Suba com o webhook: `docker compose --profile whatsapp up -d --build`.
+4. Aponte um proxy com HTTPS (ou um túnel) para `127.0.0.1:8003`. **Só essa porta.**
+5. No painel da Meta, em WhatsApp > Configuração, cadastre `https://seu-endereco/webhook` com o mesmo token de verificação e assine o campo `messages`.
+
+| Variável | Padrão | Para que serve |
+|---|---|---|
+| `WHATSAPP_PROVIDER` | `fake` | `fake` (nada é enviado) ou `meta` |
+| `WHATSAPP_NUMERO_ID`, `WHATSAPP_TOKEN` | vazio | Identificam o número e autorizam o envio |
+| `WHATSAPP_APP_SECRET` | vazio | Confere a assinatura de tudo que chega no webhook |
+| `WHATSAPP_VERIFY_TOKEN` | vazio | Combinado com a Meta ao cadastrar o webhook (16+ caracteres) |
+| `WHATSAPP_API_VERSAO` | `v23.0` | Versão da Graph API. A Meta aposenta as antigas |
+| `DATABASE_URL` | vazio | Postgres das conversas. Vazio: em memória (o docker compose já define) |
+| `NEGOCIO_NOME` | vazio | Nome que o atendente virtual usa ao se apresentar |
+| `RETENCAO_DIAS` | `30` | Dias de guarda das conversas ([LGPD](../../docs/lgpd.md)) |
+| `TRANSFERIR_APOS` | `2` | "Não encontrei" seguidos até transferir para a equipe |
+| `LIMITE_POR_MINUTO` | `10` | Mensagens por minuto de um mesmo cliente; acima disso são ignoradas |
+
+Este caminho ainda não foi exercitado com uma conta real: os testes usam um servidor simulado no formato da Cloud API.
 
 Testes: `pytest services/agent` (servidor MCP simulado, sem rede).
