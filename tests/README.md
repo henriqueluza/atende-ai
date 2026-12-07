@@ -7,7 +7,8 @@ Testes de integração: ligam o core-api, o servidor MCP e o agente de verdade, 
 | `test_ponta_a_ponta.py` | Um documento entra, é indexado, e o agente responde citando o trecho e o documento |
 | `test_vazamento.py` | Documento `interno` nunca chega ao agente, nem com pergunta feita para burlar a regra |
 | `test_whatsapp_ponta_a_ponta.py` | Uma conversa pelo webhook do WhatsApp (notificação assinada, canal falso): resposta, transferência, equipe respondendo, apagar dados e vazamento |
-| `conftest.py` | Monta o sistema inteiro em memória. Cada teste roda duas vezes: acervo em memória e no Postgres |
+| `test_gerar_tokens.py` | O comando que sorteia os tokens no `.env`: não troca o que já existe, não imprime o valor e não deixa token de exemplo no repositório |
+| `conftest.py` | Monta o sistema inteiro em memória. Cada teste roda duas vezes: acervo em memória e no Postgres. O servidor MCP recebe só o token de busca, como em produção |
 
 ```bash
 pytest tests                    # só em memória (os de Postgres são pulados)
