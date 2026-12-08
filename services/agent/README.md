@@ -135,11 +135,12 @@ curl -H "Authorization: Bearer $AGENT_TOKEN" http://localhost:8002/conversas
 {
   "disponivel": true,
   "agendamentos": [{"id": "…", "servico": "Corte masculino", "inicio": "2026-11-28T14:00", "fim": "2026-11-28T14:30", "situacao": "marcado"}],
-  "cobrancas": [{"id": "…", "agendamento": "…", "servico": "Corte masculino", "valor_centavos": 4500, "situacao": "pendente"}]
+  "cobrancas": [{"id": "…", "agendamento": "…", "servico": "Corte masculino", "valor_centavos": 4500, "situacao": "pendente", "inicio": "2026-11-28T14:00", "agendamento_situacao": "marcado"}]
 }
 ```
 
-- `inicio` e `fim` vêm como o servidor MCP devolve (`AAAA-MM-DDTHH:MM`, no fuso do negócio). Agendamento: `marcado` ou `cancelado`. Cobrança: `pendente`, `paga` ou `cancelada`. O código de pagamento não vem.
+- `agendamentos` é o que `consultar_agendamentos` devolve: os horários futuros e marcados (os cancelados não aparecem). `inicio` e `fim` vêm como o servidor MCP devolve (`AAAA-MM-DDTHH:MM`, no fuso do negócio). Cobrança: `pendente`, `paga` ou `cancelada`. O código de pagamento não vem.
+- Cada cobrança traz também o horário dela: `inicio` e `agendamento_situacao` (`marcado` ou `cancelado`). É assim que a equipe vê uma cobrança paga de um horário cancelado (dinheiro a devolver). Enquanto o servidor MCP não manda esses dois campos (issue #64), eles vêm `null`; valor fora do formato também vira `null`, sem derrubar a rota.
 - `disponivel: false`, com as listas vazias, quando o servidor de ferramentas não oferece agenda (instalação sem catálogo) ou o serviço não tem ferramentas. Com agenda e sem cobrança, `cobrancas` vem vazia e `disponivel` continua `true`.
 - `404` quando a conversa não existe (ou o id nem é UUID), antes de qualquer chamada ao servidor. `503 {"detail": "Agenda indisponível no momento."}` quando o servidor falha, recusa, demora mais de 10 s ou responde fora do contrato; o detalhe fica só no log, com o tipo do erro. `401` sem o token.
 - O `cliente` enviado ao servidor MCP é sempre o id da conversa da URL, conferido como UUID.

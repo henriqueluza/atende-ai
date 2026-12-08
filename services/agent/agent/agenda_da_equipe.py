@@ -85,7 +85,7 @@ def _agendamentos(consulta: dict) -> list[dict]:
         raise _ForaDoContrato
     saida = []
     for item in lista:
-        if not isinstance(item, dict) or item.get("situacao") not in SITUACOES_DO_AGENDAMENTO:
+        if not isinstance(item, dict) or _situacao_ou_nada(item.get("situacao")) is None:
             raise _ForaDoContrato
         inicio, fim = _texto(item.get("inicio"), 16), _texto(item.get("fim"), 16)
         if not (_HORA.fullmatch(inicio) and _HORA.fullmatch(fim)):
@@ -108,4 +108,21 @@ def _cobrancas(consulta: dict) -> list[dict]:
         raise _ForaDoContrato
     # Só os campos do contrato da rota: o código de pagamento fica de fora.
     campos = ("id", "agendamento", "servico", "valor_centavos", "situacao")
-    return [{campo: cobranca[campo] for campo in campos} for cobranca in lista]
+    return [
+        {
+            **{campo: cobranca[campo] for campo in campos},
+            # Do horário da cobrança (issue #64): o servidor pode ainda não mandar. Ausente ou
+            # fora do contrato vira null, sem derrubar a rota.
+            "inicio": _hora_ou_nada(cobranca.get("inicio")),
+            "agendamento_situacao": _situacao_ou_nada(cobranca.get("agendamento_situacao")),
+        }
+        for cobranca in lista
+    ]
+
+
+def _hora_ou_nada(valor: object) -> str | None:
+    return valor if isinstance(valor, str) and _HORA.fullmatch(valor) else None
+
+
+def _situacao_ou_nada(valor: object) -> str | None:
+    return valor if isinstance(valor, str) and valor in SITUACOES_DO_AGENDAMENTO else None

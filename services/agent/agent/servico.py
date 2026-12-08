@@ -105,6 +105,10 @@ class CobrancaDaConversa(BaseModel):
     servico: str
     valor_centavos: int
     situacao: str  # pendente, paga ou cancelada
+    # Do agendamento desta cobrança: null enquanto o servidor MCP não manda (issue #64). Com
+    # eles a equipe vê a cobrança paga de um horário cancelado (dinheiro a devolver).
+    inicio: str | None = None  # AAAA-MM-DDTHH:MM
+    agendamento_situacao: str | None = None  # marcado ou cancelado
 
 
 class AgendaDaConversa(BaseModel):

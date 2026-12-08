@@ -59,12 +59,15 @@ class AgendaFalsa:
         """Atalho dos testes: a notificação do provedor de pagamento chegou."""
         self.cobrancas[cobranca]["situacao"] = "paga"
 
-    @staticmethod
-    def _como_sai(cobranca: dict) -> dict:
-        """Como o servidor real devolve: o código Pix só enquanto pendente."""
+    def _como_sai(self, cobranca: dict) -> dict:
+        """Como o servidor real devolve: o código Pix só enquanto pendente, e o início e a
+        situação do horário da cobrança (issue #64)."""
         saida = {chave: valor for chave, valor in cobranca.items() if chave != "cliente"}
         if saida["situacao"] != "pendente":
             saida["pix_copia_e_cola"] = None
+        horario = self.agendamentos[cobranca["agendamento"]]
+        saida["inicio"] = horario["inicio"]
+        saida["agendamento_situacao"] = horario["situacao"]
         return saida
 
     def _gerar(self, cliente: str, agendamento: str) -> dict:

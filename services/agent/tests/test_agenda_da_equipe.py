@@ -72,6 +72,8 @@ async def test_equipe_ve_horarios_e_cobrancas_sem_o_codigo_de_pagamento(cenario)
                 "servico": "Corte masculino",
                 "valor_centavos": 4500,
                 "situacao": "pendente",
+                "inicio": f"{AMANHA}T14:00",
+                "agendamento_situacao": "marcado",
             }
         ],
     }
@@ -165,6 +167,59 @@ async def test_horario_cancelado_leva_a_cobranca_pendente_junto(cenario):
     dados = _equipe(cenario.atendimento).get(f"/conversas/{cenario.conversa.id}/agenda").json()
 
     assert [c["situacao"] for c in dados["cobrancas"]] == ["cancelada"]
+    assert dados["agendamentos"] == []  # o servidor só devolve os futuros e marcados
+    [cobranca] = dados["cobrancas"]
+    assert (cobranca["agendamento"], cobranca["agendamento_situacao"]) == (meu, "cancelado")
+
+
+async def test_cobranca_paga_de_horario_cancelado_aparece_para_a_equipe(cenario):
+    meu, cobranca = await _com_horario_e_cobranca(cenario)
+    cenario.agenda.pagar(cobranca)
+    await cenario.cliente("Quero cancelar meu horário")
+    await cenario.cliente("sim")
+
+    dados = _equipe(cenario.atendimento).get(f"/conversas/{cenario.conversa.id}/agenda").json()
+
+    [vista] = dados["cobrancas"]
+    assert (vista["situacao"], vista["agendamento_situacao"]) == ("paga", "cancelado")
+    assert vista["inicio"] == f"{AMANHA}T14:00"
+
+
+COBRANCA_SEM_HORARIO = {
+    "id": "c1",
+    "agendamento": "a1",
+    "servico": "Escova",
+    "valor_centavos": 5000,
+    "situacao": "paga",
+    "pix_copia_e_cola": None,
+}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},  # o servidor ainda não manda (antes da issue #64)
+        {"inicio": "amanhã", "agendamento_situacao": "talvez"},
+        {"inicio": "2026-11-28T09:00:00-03:00", "agendamento_situacao": None},
+        {"inicio": 20261128, "agendamento_situacao": ["marcado"]},
+    ],
+)
+async def test_inicio_e_situacao_do_horario_ausentes_ou_fora_do_contrato_viram_null(
+    conversas, extra
+):
+    cenario = Cenario(conversas, ferramentas=("consultar_agendamentos",))
+
+    @cenario.servidor.tool()
+    async def consultar_cobrancas(cliente: str) -> dict:
+        return {"cobrancas": [{**COBRANCA_SEM_HORARIO, **extra}]}
+
+    await cenario.cliente("Oi")
+    resposta = _equipe(cenario.atendimento).get(f"/conversas/{cenario.conversa.id}/agenda")
+
+    assert resposta.status_code == 200
+    [vista] = resposta.json()["cobrancas"]
+    assert (vista["inicio"], vista["agendamento_situacao"]) == (None, None)
+    assert vista["situacao"] == "paga"
 
 
 async def test_servidor_fora_do_ar_e_503_generico(cenario, caplog):
@@ -201,6 +256,17 @@ ERRADOS = [
                 "inicio": "2026-11-28T09:00",
                 "fim": "2026-11-28T10:00",
                 "situacao": "talvez",
+            }
+        ]
+    },
+    {
+        "agendamentos": [
+            {
+                "id": "a1",
+                "servico": "Escova",
+                "inicio": "2026-11-28T09:00",
+                "fim": "2026-11-28T10:00",
+                "situacao": ["marcado"],
             }
         ]
     },

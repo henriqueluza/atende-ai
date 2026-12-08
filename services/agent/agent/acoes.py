@@ -368,7 +368,8 @@ def cobranca_no_contrato(cobranca: object) -> bool:
         and _texto_curto(cobranca.get("agendamento"))
         and _texto_curto(cobranca.get("servico"), 120)
         and _valor(cobranca.get("valor_centavos")) is not None
-        and cobranca.get("situacao") in SITUACOES_DA_COBRANCA
+        and isinstance(cobranca.get("situacao"), str)
+        and cobranca["situacao"] in SITUACOES_DA_COBRANCA
         and (pix is None or isinstance(pix, str))
     )
 

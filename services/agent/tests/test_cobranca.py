@@ -248,6 +248,16 @@ async def test_sem_como_conferir_o_valor_nao_ha_pergunta(conversas):
                 "pix_copia_e_cola": None,
             }
         ],
+        [
+            {
+                "id": "c1",
+                "agendamento": "a1",
+                "servico": "Escova",
+                "valor_centavos": 5000,
+                "situacao": ["paga"],
+                "pix_copia_e_cola": None,
+            }
+        ],
     ],
 )
 async def test_cobrancas_fora_do_contrato_viram_problema_tecnico(conversas, cobrancas):
