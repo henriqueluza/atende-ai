@@ -280,6 +280,10 @@ Saída: `{"cobranca": {"id", "agendamento", "servico", "valor_centavos", "pix_co
 
 Saída: `{"cobrancas": [{"id", "agendamento", "servico", "valor_centavos", "situacao", "pix_copia_e_cola"}]}`, só as do cliente, da mais recente para a mais antiga, até 20. `situacao` é `pendente`, `paga` ou `cancelada`. `pix_copia_e_cola` só vem enquanto a cobrança está pendente; nas outras é `null`.
 
+### Ponto a rever com um provedor real
+
+O provedor de pagamento é chamado **dentro da transação** que trava a linha do agendamento: é o que garante uma cobrança só por agendamento, com o código já gerado, mesmo com pedidos ao mesmo tempo. Com `PAGAMENTO_PROVIDER=fake` isso não custa nada. Com um provedor real (uma chamada de rede), a trava e a conexão ficam presas enquanto ele responde, e uma falha depois de o provedor criar a cobrança do lado dele desfaz a nossa e deixa a dele órfã. Antes de ligar um provedor real, rever: por exemplo, gravar a cobrança como pendente sem código, chamar o provedor fora da transação com uma chave de idempotência (o id da cobrança) e completar o código depois.
+
 ### Cancelamento e devolução
 
 Cancelar o agendamento (`cancelar_agendamento`) cancela a cobrança pendente dele, na mesma transação. A cobrança paga continua paga.
