@@ -5,7 +5,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime
 
-from agent.conversas import Conversa, Mensagem, Resumo, Situacao
+from agent.conversas import Conversa, Mensagem, Pendencia, Resumo, Situacao
 
 
 class ConversasMemoria:
@@ -13,6 +13,7 @@ class ConversasMemoria:
         self._conversas: dict[str, Conversa] = {}
         self._mensagens: dict[str, list[Mensagem]] = {}
         self._vistos: dict[str, str] = {}  # id externo da mensagem -> conversa
+        self._pendencias: dict[str, Pendencia] = {}
         self._trava = threading.Lock()  # o serviço chama o repositório de mais de uma thread
 
     def abrir(self, telefone: str, agora: datetime) -> tuple[Conversa, bool]:
@@ -65,6 +66,7 @@ class ConversasMemoria:
     def apagar(self, id: str) -> bool:
         with self._trava:
             self._mensagens.pop(id, None)
+            self._pendencias.pop(id, None)
             self._vistos = {externo: dona for externo, dona in self._vistos.items() if dona != id}
             return self._conversas.pop(id, None) is not None
 
@@ -76,3 +78,12 @@ class ConversasMemoria:
         for id in paradas:
             self.apagar(id)
         return len(paradas)
+
+    def guardar_pendencia(self, id: str, pendencia: Pendencia) -> None:
+        with self._trava:
+            if id in self._conversas:
+                self._pendencias[id] = pendencia
+
+    def tomar_pendencia(self, id: str) -> Pendencia | None:
+        with self._trava:
+            return self._pendencias.pop(id, None)
