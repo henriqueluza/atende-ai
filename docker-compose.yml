@@ -91,9 +91,24 @@ services:
       CORE_API_TOKEN_BUSCA: ${CORE_API_TOKEN_BUSCA:?rode python infra/gerar_tokens.py}
       # O token que este servidor exige de quem o chama (o atendente).
       MCP_SERVER_TOKEN: ${MCP_SERVER_TOKEN:?rode python infra/gerar_tokens.py}
+      # Agenda (ADR 0012): o catálogo montado abaixo e os horários no mesmo banco, em tabela
+      # própria. Com catálogo e sem banco, o servidor não sobe.
+      SERVICOS_ARQUIVO: /app/catalogo/servicos.toml
+      AGENDA_PROVIDER: ${AGENDA_PROVIDER:-fake}
+      AGENDA_DIAS_ADIANTE: ${AGENDA_DIAS_ADIANTE:-}
+      AGENDA_MAXIMO_POR_CLIENTE: ${AGENDA_MAXIMO_POR_CLIENTE:-}
+      NEGOCIO_FUSO: ${NEGOCIO_FUSO:-}
+      DATABASE_URL: postgresql://db:5432/${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      # O catálogo de serviços que a equipe edita, só para leitura dentro do contêiner.
+      - ${SERVICOS_ARQUIVO:-./exemplos/servicos.toml}:/app/catalogo/servicos.toml:ro
     ports:
       - "127.0.0.1:${MCP_SERVER_PORT:-8001}:8001"
     depends_on:
+      db:
+        condition: service_healthy
       core-api:
         condition: service_healthy
     healthcheck:
