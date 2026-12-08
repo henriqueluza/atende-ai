@@ -117,6 +117,7 @@ Se a Meta passar a servir arquivos por outro domínio, o download falha fechado 
 |---|---|
 | `GET /conversas` | Lista, com as que aguardam uma pessoa primeiro. O telefone vem mascarado |
 | `GET /conversas/{id}` | A conversa inteira, com as fontes de cada resposta do atendente virtual e `arquivos`: id, nome, tipo, tamanho e data de cada arquivo do cliente (sem o conteúdo) |
+| `GET /conversas/{id}/agenda` | Os horários futuros e as cobranças do cliente desta conversa, lidos na hora do servidor MCP (abaixo). Sem o código de pagamento |
 | `GET /conversas/{id}/arquivos/{arquivo_id}` | O conteúdo do arquivo, sempre como anexo (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, sem cache). `404` se o arquivo não for daquela conversa |
 | `POST /conversas/{id}/mensagens` | A equipe responde (`{"texto": "..."}`). A conversa passa a `com_humano`. `502` se o WhatsApp recusar |
 | `POST /conversas/{id}/devolver` | Devolve ao atendente virtual |
@@ -127,6 +128,21 @@ Estas rotas e `/perguntas` exigem `Authorization: Bearer <AGENT_TOKEN>` ([ADR 00
 ```bash
 curl -H "Authorization: Bearer $AGENT_TOKEN" http://localhost:8002/conversas
 ```
+
+`GET /conversas/{id}/agenda` é o contrato combinado com o aplicativo (não mude um lado sem o outro):
+
+```json
+{
+  "disponivel": true,
+  "agendamentos": [{"id": "…", "servico": "Corte masculino", "inicio": "2026-11-28T14:00", "fim": "2026-11-28T14:30", "situacao": "marcado"}],
+  "cobrancas": [{"id": "…", "agendamento": "…", "servico": "Corte masculino", "valor_centavos": 4500, "situacao": "pendente"}]
+}
+```
+
+- `inicio` e `fim` vêm como o servidor MCP devolve (`AAAA-MM-DDTHH:MM`, no fuso do negócio). Agendamento: `marcado` ou `cancelado`. Cobrança: `pendente`, `paga` ou `cancelada`. O código de pagamento não vem.
+- `disponivel: false`, com as listas vazias, quando o servidor de ferramentas não oferece agenda (instalação sem catálogo) ou o serviço não tem ferramentas. Com agenda e sem cobrança, `cobrancas` vem vazia e `disponivel` continua `true`.
+- `404` quando a conversa não existe (ou o id nem é UUID), antes de qualquer chamada ao servidor. `503 {"detail": "Agenda indisponível no momento."}` quando o servidor falha, recusa, demora mais de 10 s ou responde fora do contrato; o detalhe fica só no log, com o tipo do erro. `401` sem o token.
+- O `cliente` enviado ao servidor MCP é sempre o id da conversa da URL, conferido como UUID.
 
 ### Ligar numa conta real
 
@@ -175,14 +191,14 @@ Quando o servidor MCP oferece as ferramentas de agenda, o atendimento do WhatsAp
 
 | Ferramenta | Tipo | O que o agente faz |
 |---|---|---|
-| `consultar_servicos`, `consultar_horarios`, `consultar_agendamentos` | consulta | Roda direto. O resultado volta ao modelo como dado |
+| `consultar_servicos`, `consultar_horarios`, `consultar_agendamentos`, `consultar_cobrancas` | consulta | Roda direto. O resultado volta ao modelo como dado (o de `consultar_cobrancas`, sem o código de pagamento) |
 | `agendar`, `cancelar_agendamento`, `gerar_cobranca` | ação | Não roda. Vira uma pendência e o cliente recebe uma pergunta fixa ("Confirma Corte masculino em 28/11/2026 às 14:00? Responda SIM...") |
 | `buscar_conhecimento` | busca | Continua no passo fixo de antes: os trechos chegam ao modelo junto com a pergunta |
 | qualquer outra | | Ignorada, mesmo que o servidor liste (o registro em `acoes.py` é fechado) |
 
 - **Quem é o cliente não é parâmetro do modelo.** O `cliente` sai do esquema que o modelo vê e é sempre preenchido com o id da conversa. Se o modelo mandar um, o valor é descartado.
 - **Argumentos conferidos em código** antes de virar pendência: data `AAAA-MM-DD`, início `AAAA-MM-DDTHH:MM` (datas que existem), serviço só com letras (até 60), código de agendamento `[A-Za-z0-9-]`. Argumento inválido não vira pendência: o modelo fica sabendo e pode tentar de novo.
-- **A agenda confirma antes da pergunta.** Antes de criar a pendência, o código confere na agenda o que a pergunta vai mostrar. Para `agendar`, consulta `consultar_horarios(servico, dia)`, a não ser que essa consulta já tenha sido feita nesta mensagem; serviço que não existe ou horário ocupado volta ao modelo como erro, sem pendência. Para `cancelar_agendamento` e `gerar_cobranca`, procura o código entre os agendamentos do próprio cliente (`consultar_agendamentos` com o id da conversa); não achou, volta erro ao modelo. A pergunta usa o serviço, o dia e a hora como a agenda devolveu, nunca o texto do modelo, e a pendência (e o registro) leva o nome do serviço como está no catálogo. Essas consultas do código são no máximo uma por pendência e não contam para o limite do modelo.
+- **A agenda confirma antes da pergunta.** Antes de criar a pendência, o código confere na agenda o que a pergunta vai mostrar. Para `agendar`, consulta `consultar_horarios(servico, dia)`, a não ser que essa consulta já tenha sido feita nesta mensagem; serviço que não existe ou horário ocupado volta ao modelo como erro, sem pendência. Para `cancelar_agendamento` e `gerar_cobranca`, procura o código entre os agendamentos do próprio cliente (`consultar_agendamentos` com o id da conversa); não achou, volta erro ao modelo. A pergunta usa o serviço, o dia e a hora como a agenda devolveu, nunca o texto do modelo, e a pendência (e o registro) leva o nome do serviço como está no catálogo. Para `gerar_cobranca`, a pergunta mostra também o valor, que nunca vem do modelo: o da cobrança que já existe para o agendamento (`consultar_cobrancas`) ou, sem ela, o preço do catálogo (`consultar_servicos`), que é o que o servidor usa ao gerar. Já paga, a resposta é "Este agendamento já está pago." sem pergunta; preço zero, "Esse serviço não é cobrado: não há pagamento a fazer."; sem como conferir o valor, nada de pergunta. Essas consultas do código são no máximo uma de cada por pendência (até três numa cobrança) e não contam para o limite do modelo.
 - **No máximo 4 chamadas de ferramenta por mensagem.** Passou disso, o cliente recebe "Não consegui concluir esse pedido" e conta como um "não encontrei" para a transferência.
 - **A mensagem seguinte decide**, comparada inteira e já sem acento e pontuação: "sim", "confirmo", "pode", "ok", "isso mesmo" (e parecidas) executam; "não", "cancela", "deixa" descartam e respondem que nada foi feito (numa pendência de cancelamento, "cancela" e "cancelar" não contam como "não": a mensagem segue o caminho normal); qualquer outra coisa, ou passar de `CONFIRMACAO_MINUTOS`, descarta e trata a mensagem normalmente. "Sim, mas cancele o do número X" não é confirmação.
 - **Executa uma vez só.** A pendência sai do banco num comando só (`DELETE ... RETURNING`) antes de chamar a ferramenta: entrega repetida do webhook ou dois "sim" seguidos não executam duas vezes.
@@ -193,6 +209,7 @@ Quando o servidor MCP oferece as ferramentas de agenda, o atendimento do WhatsAp
 - **Toda ação executada fica na conversa** como mensagem de sistema, para a equipe ver no aplicativo: o quê, quando e o resultado. Ela não vai ao cliente nem ao modelo, e some com "apagar meus dados".
 - **Resposta sem fonte, de propósito.** Sem ferramentas de agenda, o modelo nem é chamado quando a busca não acha trecho. Com elas, o modelo é chamado mesmo assim, porque precisa poder perguntar "para qual dia?", e uma resposta sem trecho e sem resultado de ferramenta chega ao cliente. A trava contra invenção nessas respostas passa a ser a instrução ao modelo: quando nenhum trecho nem resultado de ferramenta sustenta a resposta, ele diz que não encontrou. As ações não dependem disso. Será medido pelo conjunto de avaliação das ações ([ADR 0012](../../docs/adr/0012-acoes-pela-conversa.md), Consequências).
 
+- **A cobrança.** `gerar_cobranca` é idempotente no servidor: pedir de novo devolve a mesma cobrança e o mesmo código. No "sim", o cliente recebe "Pronto! Para pagar R$ 45,00, use este Pix copia e cola:" e o código; se a cobrança já foi paga entre a pergunta e o "sim", recebe "Este agendamento já está pago.", sem código, e o registro diz "já estava paga". As recusas do servidor ("Agendamento não encontrado.", "Esse horário já passou. Fale com a equipe sobre o pagamento." e as outras do contrato) chegam ao cliente como estão. **O código de pagamento não é guardado:** no histórico a mensagem fica com "[código Pix enviado ao cliente; não fica guardado]" no lugar dele, e ele não entra no registro de sistema, no log nem no que vai ao modelo. O cliente dizer que pagou ou mandar comprovante não muda nada: a instrução do Claude diz que valor e situação de pagamento só vêm das ferramentas.
 - **O catálogo de serviços.** O servidor só aceita o nome inteiro de um serviço ("Corte masculino", sem diferenciar acento, maiúscula e espaços). `consultar_servicos` devolve os nomes aceitos; resultado fora do contrato (sem lista de objetos com nome de texto curto) vira problema técnico. A instrução do Claude manda consultar os serviços antes de consultar horários ou agendar quando não souber o nome exato.
 
 Com o Claude (`LLM_PROVIDER=anthropic`), o modelo escolhe pela API de tool use, uma ferramenta por vez. Sem chave, o `LLMFalso` escolhe por palavras-chave, de forma determinística. Dá para demonstrar e testar, mas é bem limitado:
@@ -207,10 +224,12 @@ Com o Claude (`LLM_PROVIDER=anthropic`), o modelo escolhe pela API de tool use, 
 | a resposta a "Qual deles?" ("corte masculino amanhã às 14h") | continua o pedido de agenda, como se tivesse "agendar" |
 | "cancelar"/"desmarcar" | consulta os agendamentos; com um só (ou o código dele na frase), pede `cancelar_agendamento`; com vários, lista com os códigos |
 | "meus agendamentos" | lista os agendamentos |
+| "quero pagar", "pix", "gerar cobrança" | consulta os agendamentos; com um só (ou o código dele na frase), pede `gerar_cobranca`; com vários, pergunta qual, com os códigos |
+| "já paguei?", "minhas cobranças", "já está pago?" | lista as cobranças com a situação que o servidor devolve |
 | qualquer outra coisa | responde com o trecho do acervo, como antes |
 
 Como o `LLMFalso` escolhe o serviço pelo catálogo: vale o nome inteiro que aparece na mensagem e, entre vários, o mais longo ("manicure e pedicure" ganha de "manicure"). Sem nome inteiro, compara palavra por palavra: com um só serviço candidato, usa esse; com vários, pergunta qual ("Temos Corte feminino, Corte masculino e Corte infantil. Qual deles?") sem chamar mais nada; sem nenhum, lista os serviços. O roteiro "consultar horários" gasta 2 chamadas do modelo (`consultar_servicos` e `consultar_horarios`); o roteiro "agendar" gasta 2 do modelo (`consultar_servicos` e `agendar`, que vira a pendência) e 1 consulta do código (`consultar_horarios`, fora do limite), e o `agendar` de fato depois do "sim". Se o servidor não oferece `consultar_servicos`, o serviço é só a primeira palavra depois de "agendar", "marcar" ou "para", como antes.
 
-Limites do `LLMFalso`: o dia é "hoje", "amanhã", "depois de amanhã", `10/12`, `10/12/2026` ou `2026-12-10` (não entende "sábado" nem "semana que vem"); a hora é `14h`, `14h30`, `14:00` ou "às 9". Não gera cobrança.
+Limites do `LLMFalso`: o dia é "hoje", "amanhã", "depois de amanhã", `10/12`, `10/12/2026` ou `2026-12-10` (não entende "sábado" nem "semana que vem"); a hora é `14h`, `14h30`, `14:00` ou "às 9".
 
 Testes: `pytest services/agent` (servidor MCP simulado, sem rede). As ações usam um servidor de ferramentas falso em memória, `tests/agenda_falsa.py`, que também serve ao teste de ponta a ponta em `tests/test_acoes_ponta_a_ponta.py`.
