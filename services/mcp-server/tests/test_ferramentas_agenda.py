@@ -3,10 +3,13 @@
 import logging
 import uuid
 
+import anyio
 import httpx
+import psycopg
 import pytest
 from mcp import Client
 from mcp_server.agenda import Agenda, Limites
+from mcp_server.agenda_postgres import AgendaPostgres
 from mcp_server.catalogo import ler_catalogo
 from mcp_server.main import criar_app, criar_servidor
 from starlette.testclient import TestClient
@@ -288,17 +291,9 @@ def test_o_health_continua_aberto(pela_rede):
 
 
 @pytest.fixture
-def ambiente_sem_agenda(monkeypatch):
-    for variavel in (
-        "SERVICOS_ARQUIVO",
-        "AGENDA_PROVIDER",
-        "DATABASE_URL",
-        "NEGOCIO_FUSO",
-        "AGENDA_DIAS_ADIANTE",
-        "AGENDA_MAXIMO_POR_CLIENTE",
-    ):
-        monkeypatch.delenv(variavel, raising=False)
-    return monkeypatch
+def ambiente_sem_agenda(sem_agenda_no_ambiente):
+    """O ambiente já sem as variáveis da agenda (conftest.py), para o teste pôr as suas."""
+    return sem_agenda_no_ambiente
 
 
 def test_sem_catalogo_so_buscar_conhecimento_aparece(ambiente_sem_agenda, como_atendente):
@@ -343,15 +338,48 @@ def test_configuracao_da_agenda_invalida_impede_o_servidor_de_subir(
 
 
 def test_com_catalogo_e_banco_as_ferramentas_aparecem(
-    ambiente_sem_agenda, url_postgres_limpo, como_atendente
+    ambiente_sem_agenda, url_da_agenda, como_atendente
 ):
     ambiente_sem_agenda.setenv("SERVICOS_ARQUIVO", str(CATALOGO_DE_EXEMPLO))
-    ambiente_sem_agenda.setenv("DATABASE_URL", url_postgres_limpo)
+    ambiente_sem_agenda.setenv("DATABASE_URL", url_da_agenda)
 
     with TestClient(criar_app(core_api=_sem_nucleo()), base_url="http://localhost") as cliente:
         resposta = cliente.post("/mcp", json=_rpc("tools/list"), headers=ACEITA | como_atendente)
 
     assert {f["name"] for f in resposta.json()["result"]["tools"]} == FERRAMENTAS
+
+
+def test_sem_o_esquema_da_agenda_o_servidor_nao_sobe(ambiente_sem_agenda, url_postgres_limpo):
+    """Quem cria o esquema é o preparo do banco; o servidor não tenta criar nem cai para outro."""
+    with psycopg.connect(url_postgres_limpo) as conexao:
+        conexao.execute("DROP SCHEMA IF EXISTS agenda CASCADE")
+    ambiente_sem_agenda.setenv("SERVICOS_ARQUIVO", str(CATALOGO_DE_EXEMPLO))
+    ambiente_sem_agenda.setenv("DATABASE_URL", url_postgres_limpo)
+
+    with pytest.raises(RuntimeError, match="esquema agenda não existe"):
+        criar_app(core_api=_sem_nucleo())
+
+
+async def test_espera_longa_pela_trava_vira_mensagem_generica(url_da_agenda, relogio, caplog):
+    """Com a fila da agenda presa por outra conexão, o pedido desiste e responde genérico."""
+    banco = AgendaPostgres(url_da_agenda, espera_por_trava_ms=200)
+    banco.preparar()
+    agenda = Agenda(ler_catalogo(CATALOGO_DE_EXEMPLO), banco, FUSO, Limites(), relogio)
+    pedido = {"cliente": CLIENTE_A, "servico": "Escova", "inicio": "2027-03-03T10:00"}
+
+    with psycopg.connect(url_da_agenda, autocommit=True) as outra:
+        outra.execute("SELECT pg_advisory_lock(5012, 1)")  # a mesma trava da marcação
+        try:
+            with anyio.fail_after(5):
+                async with Client(criar_servidor(_sem_nucleo(), agenda)) as cliente:
+                    resposta = await cliente.call_tool("agendar", pedido)
+        finally:
+            outra.execute("SELECT pg_advisory_unlock(5012, 1)")
+
+    assert resposta.is_error is True
+    assert "A agenda está indisponível no momento." in _texto(resposta)
+    assert "Falha na agenda em agendar: AgendaIndisponivel (causa: LockNotAvailable)" in caplog.text
+    assert agenda.agendamentos(CLIENTE_A) == []
 
 
 def test_agenda_do_exemplo_tem_os_limites_padrao():

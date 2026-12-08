@@ -58,7 +58,7 @@ def url_postgres_limpo():
     with psycopg.connect(url) as conexao:
         conexao.execute(
             "DROP TABLE IF EXISTS mensagens, conversas, avaliacoes, arquivos, trechos, documentos, "
-            "agendamentos"
+            "agenda.agendamentos"
         )
     return url
 

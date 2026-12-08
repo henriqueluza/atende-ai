@@ -19,8 +19,8 @@ AGORA = datetime(2027, 3, 2, 10, 5, tzinfo=FUSO)
 
 
 @pytest.fixture
-def agenda_no_banco(url_postgres_limpo) -> Agenda:
-    banco = AgendaPostgres(url_postgres_limpo)
+def agenda_no_banco(url_da_agenda) -> Agenda:
+    banco = AgendaPostgres(url_da_agenda)
     banco.preparar()
     return Agenda(ler_catalogo(CATALOGO_DE_EXEMPLO), banco, FUSO, Limites(), Relogio(AGORA))
 
@@ -96,29 +96,31 @@ def test_pedidos_do_mesmo_cliente_ao_mesmo_tempo_nao_passam_do_maximo(agenda_no_
     assert len(agenda_no_banco.agendamentos(cliente)) == 3
 
 
-def test_o_banco_recusa_sobreposicao_mesmo_sem_passar_pelas_regras(url_postgres_limpo):
+def test_o_banco_recusa_sobreposicao_mesmo_sem_passar_pelas_regras(url_da_agenda):
     """A restrição é do banco: nem um INSERT direto consegue sobrepor dois marcados."""
     import psycopg
 
-    banco = AgendaPostgres(url_postgres_limpo)
+    banco = AgendaPostgres(url_da_agenda)
     banco.preparar()
     inicio, fim = datetime(2027, 3, 3, 10, 0, tzinfo=FUSO), datetime(2027, 3, 3, 11, 0, tzinfo=FUSO)
     banco.marcar(str(uuid.uuid4()), "Escova", inicio, fim, AGORA, 3)
 
     with (
-        psycopg.connect(url_postgres_limpo) as conexao,
+        psycopg.connect(url_da_agenda) as conexao,
         pytest.raises(psycopg.errors.ExclusionViolation),
     ):
         conexao.execute(
-            "INSERT INTO agendamentos (id, cliente, servico, inicio, fim, situacao, criado_em) "
+            "INSERT INTO agenda.agendamentos "
+            "(id, cliente, servico, inicio, fim, situacao, criado_em) "
             "VALUES (%s, 'outro', 'Escova', %s, %s, 'marcado', %s)",
             (uuid.uuid4(), inicio.replace(minute=30), fim.replace(minute=30), AGORA),
         )
 
 
-def test_a_espera_por_trava_e_por_consulta_tem_limite(url_postgres_limpo):
-    """Uma marcação presa não segura a fila: o pedido falha com a mensagem genérica."""
-    banco = AgendaPostgres(url_postgres_limpo)
+def test_a_espera_por_trava_e_por_consulta_tem_limite(url_da_agenda):
+    """Os limites padrão. O efeito (desistir e responder genérico) está em
+    test_ferramentas_agenda.py, com um limite curto."""
+    banco = AgendaPostgres(url_da_agenda)
 
     with banco._conexao() as conexao:
         trava = conexao.execute("SHOW lock_timeout").fetchone()[0]
