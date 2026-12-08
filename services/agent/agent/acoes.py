@@ -126,6 +126,7 @@ class Definicao:
 
 
 REGISTRO: dict[str, Definicao] = {
+    "consultar_servicos": Definicao({}, com_cliente=False),
     "consultar_horarios": Definicao({"servico": _servico, "dia": _dia}, com_cliente=False),
     "consultar_agendamentos": Definicao({}, com_cliente=True),
     "agendar": Definicao(
@@ -252,7 +253,7 @@ async def conduzir(
         definicao = REGISTRO[decisao.ferramenta]
         if definicao.acao:
             try:
-                descricao = await _descrever(
+                descricao, argumentos = await _descrever(
                     decisao.ferramenta, argumentos, ferramentas, conversa_id, vistos, horarios
                 )
             except (Recusada, ErroDeFerramenta) as erro:
@@ -271,8 +272,15 @@ async def conduzir(
 
 
 def _anotar(nome: str, argumentos: dict, resultado: dict, vistos: dict, horarios: dict) -> None:
-    """Guarda o que uma consulta mostrou, para a pergunta de confirmação usar."""
-    if nome == "consultar_agendamentos":
+    """Guarda o que uma consulta mostrou, para a pergunta de confirmação usar.
+
+    Resultado fora do contrato numa consulta que o modelo vai ler é problema técnico.
+    """
+    if nome == "consultar_servicos":
+        lista = resultado.get("servicos")
+        if not isinstance(lista, list) or not all(_servico_do_catalogo(s) for s in lista):
+            raise ErroDeBusca("O servidor MCP respondeu fora do contrato.")
+    elif nome == "consultar_agendamentos":
         lista = resultado.get("agendamentos")
         if not isinstance(lista, list):
             raise ErroDeBusca("O servidor MCP respondeu fora do contrato.")
@@ -283,6 +291,14 @@ def _anotar(nome: str, argumentos: dict, resultado: dict, vistos: dict, horarios
         horarios[(argumentos["servico"].lower(), argumentos["dia"])] = resultado
 
 
+def _servico_do_catalogo(servico: object) -> bool:
+    """Um item de consultar_servicos: objeto com o nome do serviço em texto curto."""
+    if not isinstance(servico, dict) or not isinstance(servico.get("nome"), str):
+        return False
+    nome = servico["nome"].strip()
+    return 0 < len(nome) <= 60 and nome.isprintable()
+
+
 async def _descrever(
     nome: str,
     argumentos: dict[str, str],
@@ -290,12 +306,13 @@ async def _descrever(
     conversa_id: str,
     vistos: dict[str, dict],
     horarios: dict[tuple[str, str], dict],
-) -> str:
-    """Confere a ação na agenda e devolve como ela aparece na pergunta ao cliente.
+) -> tuple[str, dict[str, str]]:
+    """Confere a ação na agenda: como ela aparece na pergunta e os argumentos da pendência.
 
     O que a agenda ainda não mostrou nesta mensagem o código consulta, no máximo uma vez por
     pendência (fora do limite de chamadas do modelo). O nome do serviço, o dia e a hora vêm
-    do servidor, nunca do texto do modelo. Não confirmado: Recusada, e nada fica pendente.
+    do servidor, nunca do texto do modelo: o serviço da pendência passa a ser o nome do
+    catálogo. Não confirmado: Recusada, e nada fica pendente.
     """
     if nome == "agendar":
         servico, inicio = argumentos["servico"], argumentos["inicio"]
@@ -312,7 +329,11 @@ async def _descrever(
         if hora not in livres:
             outros = ", ".join(_curto(livre, 5) for livre in livres[:12]) or "nenhum"
             raise Recusada(f"Esse horário não está livre. Livres nesse dia: {outros}.")
-        return f"{_curto(nome_servico) or servico} em {_quando(inicio)}"
+        try:
+            argumentos = {**argumentos, "servico": _servico(nome_servico)}
+        except ArgumentoInvalido:
+            pass  # nome do servidor fora do formato: fica o que o modelo mandou
+        return f"{_curto(nome_servico) or servico} em {_quando(inicio)}", argumentos
     agendamento = argumentos["agendamento"]
     if agendamento not in vistos:
         consulta = await ferramentas.chamar("consultar_agendamentos", {"cliente": conversa_id})
@@ -321,7 +342,7 @@ async def _descrever(
     if visto is None:
         raise Recusada("Não encontrei esse agendamento entre os do cliente.")
     try:
-        return f"{_curto(visto['servico'])} de {_quando(str(visto['inicio']))}"
+        return f"{_curto(visto['servico'])} de {_quando(str(visto['inicio']))}", argumentos
     except (KeyError, ValueError):
         raise Recusada("Não consegui conferir esse agendamento na agenda.") from None
 
