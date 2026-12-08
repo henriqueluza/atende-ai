@@ -10,11 +10,13 @@ depois do "sim" do cliente, decidido aqui em código (ADR 0012).
 import logging
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import anyio
 from anyio import to_thread
 
 from agent.acoes import (
@@ -34,6 +36,7 @@ from agent.atendente import (
     Buscar,
     ErroDeBusca,
     Ferramentas,
+    ResultadoDesconhecido,
     buscar_fontes,
     responder,
 )
@@ -76,6 +79,10 @@ NAO_SEI_TRANSFERIDA = (
     "Não consegui ajudar com isso, então chamei uma pessoa da equipe. "
     "Ela responde por aqui assim que puder."
 )
+SEM_CONFIRMACAO = (
+    "Não consegui confirmar se o seu pedido foi concluído. Chamei uma pessoa da equipe para "
+    "conferir, e ela responde por aqui assim que puder."
+)
 DADOS_APAGADOS = (
     "Pronto: apaguei esta conversa e os seus dados dos nossos registros. "
     "Se escrever de novo, começamos do zero."
@@ -113,6 +120,7 @@ class Atendimento:
         self._regras = regras or Regras()
         self._agora = agora
         self._chegadas: dict[str, list[datetime]] = {}
+        self._em_atendimento: dict[str, tuple[anyio.Lock, int]] = {}  # telefone -> trava, usos
 
     def _passou_do_limite(self, telefone: str, agora: datetime) -> bool:
         """Conta tudo que chega de cada telefone no último minuto, só na memória do processo.
@@ -133,7 +141,30 @@ class Atendimento:
         return False
 
     async def receber(self, recebida: Recebida) -> None:
-        """Trata uma mensagem de cliente. Entrega repetida da mesma mensagem não faz nada."""
+        """Trata uma mensagem de cliente. Entrega repetida da mesma mensagem não faz nada.
+
+        As mensagens de uma mesma conversa (um telefone, uma conversa) são tratadas uma de cada
+        vez: assim uma não troca a ação pendente debaixo da pergunta que a outra mostrou.
+        """
+        async with self._uma_de_cada_vez(recebida.telefone):
+            await self._receber(recebida)
+
+    @asynccontextmanager
+    async def _uma_de_cada_vez(self, telefone: str) -> AsyncIterator[None]:
+        """Trava por conversa, só neste processo. Some quando ninguém mais a espera."""
+        trava, usos = self._em_atendimento.get(telefone, (anyio.Lock(), 0))
+        self._em_atendimento[telefone] = (trava, usos + 1)
+        try:
+            async with trava:
+                yield
+        finally:
+            trava, usos = self._em_atendimento[telefone]
+            if usos == 1:
+                del self._em_atendimento[telefone]
+            else:
+                self._em_atendimento[telefone] = (trava, usos - 1)
+
+    async def _receber(self, recebida: Recebida) -> None:
         regras, agora = self._regras, self._agora()
         if self._passou_do_limite(recebida.telefone, agora):
             # Não guarda nem responde: protege o banco e a conta do modelo de uma enxurrada.
@@ -233,7 +264,12 @@ class Atendimento:
                 "Conversa %s: %s aguarda confirmação.", conversa.id, desfecho.pendencia.ferramenta
             )
             # Só o texto fixo: o que o modelo escreveu junto com o pedido não vai ao cliente.
-            await self._dizer(conversa, Autor.AGENTE, desfecho.pergunta)
+            try:
+                await self._dizer(conversa, Autor.AGENTE, desfecho.pergunta)
+            except BaseException:
+                # O cliente não viu a pergunta: um "ok" solto depois não pode executar nada.
+                await _fora(self._repositorio.tomar_pendencia, conversa.id)
+                raise
             await self._zerar(conversa)
             return
         if isinstance(desfecho, Esgotada):
@@ -258,6 +294,8 @@ class Atendimento:
         if agora - pendencia.criada_em > timedelta(minutes=self._regras.confirmacao_minutos):
             return False
         resposta = _normal(texto)
+        if pendencia.ferramenta == "cancelar_agendamento" and resposta in {"cancela", "cancelar"}:
+            return False  # num cancelamento, "cancela" não é um "não": segue o caminho normal
         if resposta in _NEGACOES:
             await self._dizer(conversa, Autor.AGENTE, NADA_FEITO)
             return True
@@ -265,6 +303,16 @@ class Atendimento:
             return False
         try:
             feita = await executar(pendencia, self._ferramentas, conversa.id, agora)
+        except ResultadoDesconhecido:
+            # O pedido saiu e a resposta se perdeu: a ação pode ter acontecido. Nada de "tente
+            # de novo" (poderia marcar duas vezes): a equipe confere e responde.
+            log.error(
+                "Conversa %s: %s com resultado desconhecido.", conversa.id, pendencia.ferramenta
+            )
+            desconhecido = "resultado desconhecido, conferir"
+            await self._registrar_acao(conversa, registro(pendencia, agora, desconhecido))
+            await self._transferir(conversa, SEM_CONFIRMACAO)
+            return True
         except (ErroDeBusca, ArgumentoInvalido) as erro:
             log.error(
                 "Falha ao executar %s na conversa %s: %s",
@@ -273,7 +321,7 @@ class Atendimento:
                 type(erro).__name__,
             )
             if isinstance(erro, ErroDeBusca):
-                falha = "falhou: o servidor de ferramentas não respondeu"
+                falha = "não executada: o pedido não chegou ao servidor de ferramentas"
             else:
                 falha = "não executada: a pendência guardada não confere"
             await self._registrar_acao(conversa, registro(pendencia, agora, falha))
@@ -348,7 +396,11 @@ class Atendimento:
 
     def limpar(self) -> int:
         """Apaga o que passou do prazo de guarda. Devolve quantas conversas saíram inteiras."""
-        prazo = self._agora() - timedelta(days=self._regras.retencao_dias)
+        agora = self._agora()
+        # A pendência vencida já não vale; aqui ela sai do banco de vez.
+        vencidas = agora - timedelta(minutes=self._regras.confirmacao_minutos)
+        self._repositorio.apagar_pendencias(vencidas)
+        prazo = agora - timedelta(days=self._regras.retencao_dias)
         return self._repositorio.apagar_antigas(prazo)
 
     def _obter(self, id: str) -> Conversa:

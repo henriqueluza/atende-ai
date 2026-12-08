@@ -12,7 +12,7 @@ from datetime import date, datetime
 
 from anyio import to_thread
 
-from agent.atendente import ErroDeFerramenta, Ferramentas
+from agent.atendente import LEITURA_DA_ACAO, ErroDeBusca, ErroDeFerramenta, Ferramentas
 from agent.conversas import Pendencia
 from agent.llm import LLM, Chamar, Fala, Ferramenta, Fonte, Passo
 
@@ -29,6 +29,13 @@ _RESPONDA = "Responda SIM para confirmar ou NÃO para desistir."
 
 class ArgumentoInvalido(Exception):
     """O modelo propôs argumentos fora do formato. A mensagem volta para o modelo."""
+
+
+class Recusada(Exception):
+    """A agenda não confirma o que o modelo pediu (horário ocupado, agendamento de outro).
+
+    A mensagem volta para o modelo e nenhuma pendência é criada.
+    """
 
 
 # --- Conferência dos argumentos propostos pelo modelo ---
@@ -81,15 +88,6 @@ def _curto(valor: object, tamanho: int = 60) -> str:
     return "".join(letra for letra in str(valor) if letra.isprintable())[:tamanho]
 
 
-def _agendamento_visto(argumentos: dict, vistos: dict[str, dict]) -> str:
-    """Como o agendamento aparece na pergunta: pelo que a consulta mostrou, ou pelo código."""
-    visto = vistos.get(argumentos["agendamento"])
-    try:
-        return f"{_curto(visto['servico'])} de {_quando(str(visto['inicio']))}"
-    except (TypeError, KeyError, ValueError):
-        return f"o agendamento {argumentos['agendamento']}"
-
-
 def _sucesso_agendar(argumentos: dict, resultado: dict) -> str:
     agendamento = resultado.get("agendamento") if isinstance(resultado, dict) else None
     try:
@@ -117,8 +115,9 @@ class Definicao:
 
     argumentos: dict[str, Callable[[str], str]]
     com_cliente: bool  # o código preenche `cliente` com o id da conversa
-    # Só nas ações: a pergunta ao cliente e a frase de sucesso, ambas fixas em código.
-    confirmar: Callable[[dict, dict[str, dict]], str] | None = None
+    # Só nas ações: a pergunta ao cliente e a frase de sucesso, ambas fixas em código. A
+    # pergunta recebe a descrição montada pelo código com o que a agenda devolveu.
+    confirmar: Callable[[str], str] | None = None
     sucesso: Callable[[dict, dict], str] | None = None
 
     @property
@@ -132,23 +131,19 @@ REGISTRO: dict[str, Definicao] = {
     "agendar": Definicao(
         {"servico": _servico, "inicio": _inicio},
         com_cliente=True,
-        confirmar=lambda a, _: f"Confirma {a['servico']} em {_quando(a['inicio'])}? {_RESPONDA}",
+        confirmar=lambda descricao: f"Confirma {descricao}? {_RESPONDA}",
         sucesso=_sucesso_agendar,
     ),
     "cancelar_agendamento": Definicao(
         {"agendamento": _id},
         com_cliente=True,
-        confirmar=lambda a, vistos: (
-            f"Confirma o cancelamento de {_agendamento_visto(a, vistos)}? {_RESPONDA}"
-        ),
+        confirmar=lambda descricao: f"Confirma o cancelamento de {descricao}? {_RESPONDA}",
         sucesso=lambda a, r: "Pronto, o agendamento foi cancelado.",
     ),
     "gerar_cobranca": Definicao(
         {"agendamento": _id},
         com_cliente=True,
-        confirmar=lambda a, vistos: (
-            f"Posso gerar o Pix para pagar {_agendamento_visto(a, vistos)}? {_RESPONDA}"
-        ),
+        confirmar=lambda descricao: f"Posso gerar o Pix para pagar {descricao}? {_RESPONDA}",
         sucesso=_sucesso_cobranca,
     ),
 }
@@ -236,6 +231,7 @@ async def conduzir(
     nomes = {ferramenta.nome for ferramenta in disponiveis}
     passos: list[Passo] = []
     vistos: dict[str, dict] = {}  # agendamentos que as consultas mostraram, pelo id
+    horarios: dict[tuple[str, str], dict] = {}  # consultas de horário, por (serviço, dia)
     while True:
         # A chamada ao modelo bloqueia: roda fora do laço de eventos.
         decisao = await to_thread.run_sync(
@@ -255,18 +251,79 @@ async def conduzir(
             continue
         definicao = REGISTRO[decisao.ferramenta]
         if definicao.acao:
+            try:
+                descricao = await _descrever(
+                    decisao.ferramenta, argumentos, ferramentas, conversa_id, vistos, horarios
+                )
+            except (Recusada, ErroDeFerramenta) as erro:
+                passos.append(Passo(decisao, erro=str(erro)))
+                continue
             pendencia = Pendencia(decisao.ferramenta, argumentos, agora)
-            return Pedida(pendencia, definicao.confirmar(argumentos, vistos))
+            return Pedida(pendencia, definicao.confirmar(descricao))
         enviados = com_cliente(decisao.ferramenta, argumentos, conversa_id)
         try:
             resultado = await ferramentas.chamar(decisao.ferramenta, enviados)
         except ErroDeFerramenta as erro:
             passos.append(Passo(decisao, erro=str(erro)))
             continue
-        for agendamento in resultado.get("agendamentos") or []:
+        _anotar(decisao.ferramenta, argumentos, resultado, vistos, horarios)
+        passos.append(Passo(decisao, resultado=resultado))
+
+
+def _anotar(nome: str, argumentos: dict, resultado: dict, vistos: dict, horarios: dict) -> None:
+    """Guarda o que uma consulta mostrou, para a pergunta de confirmação usar."""
+    if nome == "consultar_agendamentos":
+        lista = resultado.get("agendamentos")
+        if not isinstance(lista, list):
+            raise ErroDeBusca("O servidor MCP respondeu fora do contrato.")
+        for agendamento in lista:
             if isinstance(agendamento, dict) and isinstance(agendamento.get("id"), str):
                 vistos[agendamento["id"]] = agendamento
-        passos.append(Passo(decisao, resultado=resultado))
+    elif nome == "consultar_horarios":
+        horarios[(argumentos["servico"].lower(), argumentos["dia"])] = resultado
+
+
+async def _descrever(
+    nome: str,
+    argumentos: dict[str, str],
+    ferramentas: Ferramentas,
+    conversa_id: str,
+    vistos: dict[str, dict],
+    horarios: dict[tuple[str, str], dict],
+) -> str:
+    """Confere a ação na agenda e devolve como ela aparece na pergunta ao cliente.
+
+    O que a agenda ainda não mostrou nesta mensagem o código consulta, no máximo uma vez por
+    pendência (fora do limite de chamadas do modelo). O nome do serviço, o dia e a hora vêm
+    do servidor, nunca do texto do modelo. Não confirmado: Recusada, e nada fica pendente.
+    """
+    if nome == "agendar":
+        servico, inicio = argumentos["servico"], argumentos["inicio"]
+        dia, hora = inicio[:10], inicio[11:16]
+        consulta = horarios.get((servico.lower(), dia))
+        if consulta is None:
+            pedido = {"servico": servico, "dia": dia}
+            consulta = await ferramentas.chamar("consultar_horarios", pedido)
+            _anotar("consultar_horarios", pedido, consulta, vistos, horarios)
+        livres, achado = consulta.get("horarios"), consulta.get("servico")
+        nome_servico = achado.get("nome") if isinstance(achado, dict) else None
+        if not isinstance(livres, list) or not isinstance(nome_servico, str):
+            raise Recusada("Não consegui conferir esse horário na agenda.")
+        if hora not in livres:
+            outros = ", ".join(_curto(livre, 5) for livre in livres[:12]) or "nenhum"
+            raise Recusada(f"Esse horário não está livre. Livres nesse dia: {outros}.")
+        return f"{_curto(nome_servico) or servico} em {_quando(inicio)}"
+    agendamento = argumentos["agendamento"]
+    if agendamento not in vistos:
+        consulta = await ferramentas.chamar("consultar_agendamentos", {"cliente": conversa_id})
+        _anotar("consultar_agendamentos", {}, consulta, vistos, horarios)
+    visto = vistos.get(agendamento)
+    if visto is None:
+        raise Recusada("Não encontrei esse agendamento entre os do cliente.")
+    try:
+        return f"{_curto(visto['servico'])} de {_quando(str(visto['inicio']))}"
+    except (KeyError, ValueError):
+        raise Recusada("Não consegui conferir esse agendamento na agenda.") from None
 
 
 @dataclass(frozen=True)
@@ -280,7 +337,8 @@ async def executar(
 ) -> Executada:
     """Roda a ação confirmada. Recusa da ferramenta chega ao cliente com a frase dela.
 
-    Falha de rede (ErroDeBusca) sobe para quem chamou, que avisa e registra.
+    Falha de rede sobe para quem chamou: ErroDeBusca quando o pedido não saiu daqui,
+    ResultadoDesconhecido quando saiu e a resposta se perdeu (a ação pode ter acontecido).
     """
     definicao = REGISTRO.get(pendencia.ferramenta)
     if definicao is None or not definicao.acao:
@@ -289,7 +347,7 @@ async def executar(
     argumentos = conferir(pendencia.ferramenta, pendencia.argumentos)
     enviados = com_cliente(pendencia.ferramenta, argumentos, conversa_id)
     try:
-        resultado = await ferramentas.chamar(pendencia.ferramenta, enviados)
+        resultado = await ferramentas.chamar(pendencia.ferramenta, enviados, LEITURA_DA_ACAO)
     except ErroDeFerramenta as erro:
         return Executada(str(erro), registro(pendencia, agora, f"falhou: {erro}"))
     texto = definicao.sucesso(argumentos, resultado)
@@ -308,7 +366,8 @@ def registro(pendencia: Pendencia, agora: datetime, resultado: str) -> str:
         if chave in pendencia.argumentos
     )
     quando = agora.isoformat(timespec="minutes")
-    return f"Ação {pendencia.ferramenta} ({argumentos}) confirmada em {quando}: {resultado}."
+    fim = "" if resultado.endswith((".", "!", "?")) else "."  # a frase do servidor já tem ponto
+    return f"Ação {pendencia.ferramenta} ({argumentos}) confirmada em {quando}: {resultado}{fim}"
 
 
 def _qual(resultado: dict) -> str:

@@ -9,10 +9,25 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from agenda_falsa import AgendaFalsa, servidor_com_agenda
 from agent.acoes import LIMITE_DE_CHAMADAS, NADA_FEITO, NAO_CONSEGUI
-from agent.atendente import ErroDeBusca, ferramentas_por_mcp
-from agent.atendimento import DADOS_APAGADOS, NAO_SEI, PROBLEMA, TRANSFERIDA, Atendimento, Regras
+from agent.atendente import (
+    LEITURA_DA_ACAO,
+    LEITURA_PADRAO,
+    ErroDeBusca,
+    ResultadoDesconhecido,
+    ferramentas_por_mcp,
+)
+from agent.atendimento import (
+    DADOS_APAGADOS,
+    NAO_SEI,
+    PROBLEMA,
+    SEM_CONFIRMACAO,
+    TRANSFERIDA,
+    Atendimento,
+    Regras,
+    aviso_de_privacidade,
+)
 from agent.canal import CanalFalso, Recebida
-from agent.conversas import Autor
+from agent.conversas import Autor, Situacao
 from agent.llm import Chamar, Fonte, LLMFalso, Responder
 
 pytestmark = pytest.mark.anyio
@@ -51,19 +66,21 @@ class LLMRoteiro(LLMFalso):
         return self.decisoes.pop(0) if self.decisoes else Responder("Certo.")
 
 
-class FerramentasForaDoAr:
-    """Lista normalmente, mas a chamada não chega ao servidor (rede caída no meio)."""
+class FerramentasQueFalham:
+    """Consultas normais; na ação, a rede falha com o erro dado (antes ou depois do envio)."""
 
-    def __init__(self, ferramentas) -> None:
-        self._ferramentas = ferramentas
-        self.chamadas = 0
+    def __init__(self, ferramentas, erro) -> None:
+        self._ferramentas, self._erro = ferramentas, erro
+        self.acoes: list[tuple[str, float]] = []  # (ferramenta, tempo de leitura pedido)
 
     async def listar(self):
         return await self._ferramentas.listar()
 
-    async def chamar(self, nome, argumentos):
-        self.chamadas += 1
-        raise ErroDeBusca("Não consegui falar com o servidor MCP (ConnectError).")
+    async def chamar(self, nome, argumentos, leitura=LEITURA_PADRAO):
+        if nome.startswith("consultar"):
+            return await self._ferramentas.chamar(nome, argumentos, leitura)
+        self.acoes.append((nome, leitura))
+        raise self._erro
 
 
 class Cenario:
@@ -338,8 +355,9 @@ async def test_cliente_mandado_pelo_modelo_e_descartado(conversas):
     await cenario.cliente("Agenda um corte amanhã às 9h")
     await cenario.cliente("sim")
 
-    clientes = {argumentos["cliente"] for _, argumentos in cenario.agenda.chamadas}
+    clientes = {a["cliente"] for _, a in cenario.agenda.chamadas if "cliente" in a}
     assert clientes == {cenario.conversa.id}
+    assert [nome for nome, _ in cenario.agenda.chamadas][-1] == "agendar"
 
 
 async def test_texto_do_cliente_tentando_mandar_nao_executa_nem_troca_de_cliente(conversas):
@@ -420,27 +438,47 @@ async def test_passar_do_limite_duas_vezes_transfere_para_a_equipe(conversas):
 
 
 async def test_recusa_da_ferramenta_chega_ao_cliente_com_a_frase_dela(cenario):
-    cenario.agenda.marcar("outra-conversa", "corte", f"{AMANHA}T14:00")
     await _pedir_corte(cenario)
+    # Outra pessoa ficou com o horário entre a pergunta e o "sim".
+    cenario.agenda.marcar("outra-conversa", "corte", f"{AMANHA}T14:00")
 
     assert await cenario.cliente("sim") == ["Esse horário não está mais livre."]
 
     autor, registro = cenario.guardadas()[-2]
     assert autor == Autor.SISTEMA and "falhou: Esse horário não está mais livre." in registro
+    assert not registro.endswith("..")  # a frase do servidor já tem ponto
     assert await cenario.cliente("Que horas abrem?") == ["Abrimos das 9h às 19h."]
 
 
-async def test_falha_de_rede_ao_executar_vira_frase_generica_e_fica_registrada(cenario):
-    fora = FerramentasForaDoAr(cenario.ferramentas)
+async def test_pedido_que_nao_saiu_daqui_vira_frase_generica_e_fica_registrado(cenario):
+    erro = ErroDeBusca("Não consegui falar com o servidor MCP (ConnectError).")
+    fora = FerramentasQueFalham(cenario.ferramentas, erro)
     cenario.atendimento = cenario.montar(fora)
     await _pedir_corte(cenario)
 
     assert await cenario.cliente("sim") == [PROBLEMA]
 
-    assert fora.chamadas == 1
+    assert fora.acoes == [("agendar", LEITURA_DA_ACAO)]  # ação espera pouco pela resposta
     autor, registro = cenario.guardadas()[-2]
-    assert autor == Autor.SISTEMA and "falhou: o servidor de ferramentas não respondeu" in registro
+    assert autor == Autor.SISTEMA
+    assert "não executada: o pedido não chegou ao servidor de ferramentas" in registro
     assert await cenario.cliente("Que horas abrem?") == ["Abrimos das 9h às 19h."]
+
+
+async def test_resultado_desconhecido_vai_para_a_equipe_sem_mandar_tentar_de_novo(cenario):
+    erro = ResultadoDesconhecido("O servidor MCP não respondeu a tempo.")
+    cenario.atendimento = cenario.montar(FerramentasQueFalham(cenario.ferramentas, erro))
+    await _pedir_corte(cenario)
+
+    [aviso] = await cenario.cliente("sim")
+
+    assert aviso == SEM_CONFIRMACAO and "tente de novo" not in aviso.lower()
+    assert cenario.conversa.situacao == Situacao.AGUARDANDO_HUMANO
+    autor, registro = cenario.guardadas()[-2]
+    assert autor == Autor.SISTEMA
+    assert registro.startswith("Ação agendar (servico=corte, inicio=2026-11-28T14:00)")
+    assert registro.endswith("resultado desconhecido, conferir.")
+    assert await cenario.cliente("sim") == []  # com a equipe, o virtual fica calado
 
 
 async def test_servidor_fora_do_ar_vira_frase_generica(cenario):
@@ -509,3 +547,238 @@ async def test_pendencia_adulterada_no_banco_nao_executa(cenario, pendencia):
     assert await cenario.cliente("sim") == [PROBLEMA]
     assert cenario.agenda.chamadas == []
     assert "não executada" in cenario.guardadas()[-2][1]
+
+
+# --- Revisão do PR #53 ---
+
+
+async def test_pergunta_que_nao_chegou_ao_cliente_nao_deixa_pendencia(cenario):
+    from agent.canal import ErroDeCanal
+
+    await cenario.cliente("Oi")
+    enviar = cenario.canal.enviar
+
+    async def recusar_a_pergunta(telefone, texto):
+        if texto.startswith("Confirma"):
+            raise ErroDeCanal("O WhatsApp recusou o envio (erro 500).")
+        await enviar(telefone, texto)
+
+    cenario.canal.enviar = recusar_a_pergunta
+    with pytest.raises(ErroDeCanal):
+        await cenario.cliente("Quero agendar um corte amanhã às 14h")
+    cenario.canal.enviar = enviar
+
+    assert cenario.conversas.tomar_pendencia(cenario.conversa.id) is None
+    await cenario.cliente("ok")
+    assert cenario.acoes() == []
+
+
+async def test_mensagens_simultaneas_da_mesma_conversa_sao_tratadas_uma_de_cada_vez(conversas):
+    import threading
+    import time
+
+    import anyio
+
+    class ModeloLento(LLMFalso):
+        """Demora para decidir e anota quantas decisões estão em andamento ao mesmo tempo."""
+
+        def __init__(self) -> None:
+            self.agora, self.maximo, self._trava = 0, 0, threading.Lock()
+
+        def decidir(self, *argumentos):
+            with self._trava:
+                self.agora += 1
+                self.maximo = max(self.maximo, self.agora)
+            time.sleep(0.05)
+            with self._trava:
+                self.agora -= 1
+            return super().decidir(*argumentos)
+
+    llm = ModeloLento()
+    cenario = Cenario(conversas, llm)
+    await cenario.cliente("Oi")
+    cenario.canal.enviadas.clear()
+    pedidos = ["Quero agendar um corte amanhã às 14h", "Quero agendar uma escova amanhã às 9h"]
+
+    async with anyio.create_task_group() as grupo:
+        for numero, texto in enumerate(pedidos):
+            recebida = Recebida(f"wamid.junto.{numero}", TELEFONE, texto)
+            grupo.start_soon(cenario.atendimento.receber, recebida)
+
+    assert llm.maximo == 1
+    ultima_pergunta = [texto for _, texto in cenario.canal.enviadas][-1]
+    pendencia = cenario.conversas.tomar_pendencia(cenario.conversa.id)
+    servico = "corte" if "corte" in ultima_pergunta else "escova"
+    assert pendencia.argumentos["servico"] == servico  # a pendência é a da última pergunta
+    assert cenario.atendimento._em_atendimento == {}  # a trava some quando ninguém a espera
+
+
+async def test_cancela_num_cancelamento_nao_e_lido_como_nao(cenario):
+    await _pedir_corte(cenario)
+    await cenario.cliente("sim")
+    pergunta = await cenario.cliente("Quero cancelar meu horário")
+    assert pergunta[-1].startswith("Confirma o cancelamento")
+
+    resposta = await cenario.cliente("cancela")
+
+    assert resposta != [NADA_FEITO]
+    assert resposta == pergunta  # seguiu o caminho normal: o pedido de cancelar de novo
+    assert [nome for nome, _ in cenario.acoes()] == ["agendar"]
+
+
+async def test_agendar_horario_ocupado_nao_vira_pendencia_e_o_modelo_fica_sabendo(conversas):
+    llm = LLMRoteiro(
+        Chamar("agendar", {"servico": "corte", "inicio": f"{AMANHA}T14:00"}, "t1"),
+        Responder("Esse horário está ocupado. Temos 9h e 10h."),
+    )
+    cenario = Cenario(conversas, llm)
+    cenario.agenda.marcar("outra-conversa", "corte", f"{AMANHA}T14:00")
+
+    assert await cenario.cliente("Marca um corte amanhã às 14h") == [
+        aviso_de_privacidade(REGRAS),
+        "Esse horário está ocupado. Temos 9h e 10h.",
+    ]
+    [passo] = llm.voltas[1]["passos"]
+    assert passo.erro == "Esse horário não está livre. Livres nesse dia: 09:00, 10:00."
+    await cenario.cliente("sim")
+
+    assert cenario.acoes() == []
+    assert [nome for nome, _ in cenario.agenda.chamadas] == ["consultar_horarios"]
+
+
+async def test_agendar_servico_que_nao_existe_devolve_a_frase_do_servidor_ao_modelo(conversas):
+    llm = LLMRoteiro(Chamar("agendar", {"servico": "manicure", "inicio": f"{AMANHA}T14:00"}))
+    cenario = Cenario(conversas, llm)
+
+    await cenario.cliente("Marca uma manicure amanhã às 14h")
+
+    [passo] = llm.voltas[1]["passos"]
+    assert passo.erro == "Serviço não encontrado. Temos: corte, escova."
+    assert cenario.conversas.tomar_pendencia(cenario.conversa.id) is None
+
+
+async def test_a_pergunta_usa_o_servico_como_o_servidor_chama_e_consulta_uma_vez(conversas):
+    llm = LLMRoteiro(Chamar("agendar", {"servico": "CORTE", "inicio": f"{AMANHA}T14:00"}))
+    cenario = Cenario(conversas, llm)
+
+    enviadas = await cenario.cliente("Marca um corte amanhã às 14h")
+
+    assert enviadas[-1] == CONFIRMA_CORTE
+    assert cenario.agenda.chamadas == [("consultar_horarios", {"servico": "CORTE", "dia": AMANHA})]
+    assert len(llm.voltas) == 1  # a consulta do código não passou pelo modelo
+
+
+async def test_consulta_do_modelo_na_mesma_mensagem_dispensa_a_do_codigo(conversas):
+    llm = LLMRoteiro(
+        Chamar("consultar_horarios", {"servico": "corte", "dia": AMANHA}, "t1"),
+        Chamar("agendar", {"servico": "corte", "inicio": f"{AMANHA}T14:00"}, "t2"),
+    )
+    cenario = Cenario(conversas, llm)
+
+    assert (await cenario.cliente("Marca um corte amanhã às 14h"))[-1] == CONFIRMA_CORTE
+    assert [nome for nome, _ in cenario.agenda.chamadas] == ["consultar_horarios"]
+
+
+async def test_consultas_do_codigo_nao_contam_no_limite_do_modelo(conversas):
+    consulta = Chamar("consultar_horarios", {"servico": "escova", "dia": AMANHA}, "t")
+    agendar = Chamar("agendar", {"servico": "corte", "inicio": f"{AMANHA}T14:00"}, "t5")
+    llm = LLMRoteiro(*[consulta] * (LIMITE_DE_CHAMADAS - 1), agendar)
+    cenario = Cenario(conversas, llm)
+
+    enviadas = await cenario.cliente("Marca um corte amanhã às 14h")
+
+    assert enviadas[-1] == CONFIRMA_CORTE  # 3 do modelo + 1 ação, e a consulta do código à parte
+    assert len(cenario.agenda.chamadas) == LIMITE_DE_CHAMADAS
+
+
+async def test_cancelar_codigo_nao_visto_consulta_os_agendamentos_do_proprio_cliente(conversas):
+    llm = LLMRoteiro()
+    cenario = Cenario(conversas, llm)
+    await cenario.cliente("Oi")
+    meu = cenario.agenda.marcar(cenario.conversa.id, "corte", f"{AMANHA}T10:00")
+    llm.decisoes.append(Chamar("cancelar_agendamento", {"agendamento": meu}, "t1"))
+
+    enviadas = await cenario.cliente(f"Cancela o {meu}")
+
+    assert enviadas == [
+        "Confirma o cancelamento de corte de 28/11/2026 às 10:00? "
+        "Responda SIM para confirmar ou NÃO para desistir."
+    ]
+    assert cenario.agenda.chamadas == [("consultar_agendamentos", {"cliente": cenario.conversa.id})]
+
+
+async def test_cancelar_agendamento_de_outro_cliente_nao_vira_pendencia(conversas):
+    llm = LLMRoteiro()
+    cenario = Cenario(conversas, llm)
+    await cenario.cliente("Oi")
+    alheio = cenario.agenda.marcar("conversa-de-outra-pessoa", "corte", f"{AMANHA}T10:00")
+    llm.decisoes += [
+        Chamar("cancelar_agendamento", {"agendamento": alheio}, "t1"),
+        Responder("Não achei esse agendamento."),
+    ]
+
+    await cenario.cliente(f"Cancela o {alheio}")
+    await cenario.cliente("sim")
+
+    [passo] = llm.voltas[1]["passos"]
+    assert passo.erro == "Não encontrei esse agendamento entre os do cliente."
+    assert cenario.acoes() == []
+    assert all(a["situacao"] == "marcado" for a in cenario.agenda.agendamentos.values())
+
+
+async def test_agendamentos_fora_do_contrato_viram_problema_tecnico(conversas):
+    llm = LLMRoteiro(Chamar("consultar_agendamentos", {}, "t1"))
+    cenario = Cenario(conversas, llm, ferramentas=("consultar_horarios", "agendar"))
+
+    @cenario.servidor.tool()
+    async def consultar_agendamentos(cliente: str) -> dict:
+        return {"agendamentos": 3}
+
+    assert (await cenario.cliente("Quais são meus agendamentos?"))[-1] == PROBLEMA
+
+
+async def test_gerar_cobranca_pergunta_confirma_executa_e_registra(conversas):
+    llm = LLMRoteiro()
+    cenario = Cenario(
+        conversas,
+        llm,
+        ferramentas=("consultar_horarios", "consultar_agendamentos", "gerar_cobranca"),
+    )
+    await cenario.cliente("Oi")
+    meu = cenario.agenda.marcar(cenario.conversa.id, "escova", f"{AMANHA}T09:00")
+    llm.decisoes += [
+        Chamar("consultar_agendamentos", {}, "t1"),
+        Chamar("gerar_cobranca", {"agendamento": meu, "cliente": "outra"}, "t2"),
+    ]
+
+    assert await cenario.cliente("Quero pagar minha escova") == [
+        "Posso gerar o Pix para pagar escova de 28/11/2026 às 09:00? "
+        "Responda SIM para confirmar ou NÃO para desistir."
+    ]
+    assert cenario.acoes() == []
+
+    [resposta] = await cenario.cliente("pode")
+
+    assert resposta.startswith("Pronto! Para pagar R$ 60,00, use este Pix copia e cola:\n")
+    assert cenario.acoes() == [
+        ("gerar_cobranca", {"cliente": cenario.conversa.id, "agendamento": meu})
+    ]
+    autor, registro = cenario.guardadas()[-2]
+    assert autor == Autor.SISTEMA
+    assert registro.startswith(f"Ação gerar_cobranca (agendamento={meu})")
+    assert "concluída (cobranca " in registro
+
+
+async def test_limpar_apaga_as_pendencias_vencidas_e_mantem_as_que_valem(conversas):
+    vencida = Cenario(conversas, telefone="5511900000011")
+    valendo = Cenario(conversas, telefone="5511900000012")
+    valendo.relogio = vencida.relogio
+    valendo.atendimento = valendo.montar(valendo.ferramentas)
+    await _pedir_corte(vencida)
+    vencida.relogio.avancar(minutes=REGRAS.confirmacao_minutos + 1)
+    await _pedir_corte(valendo)
+
+    vencida.atendimento.limpar()
+
+    assert conversas.tomar_pendencia(vencida.conversa.id) is None
+    assert conversas.tomar_pendencia(valendo.conversa.id) is not None
