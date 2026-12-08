@@ -95,14 +95,17 @@ O atendente virtual **não lê** o arquivo: ele não vai ao modelo, não vai ao 
 
 - **Aceito:** o histórico ganha uma mensagem do cliente com o nome saneado e a legenda, o cliente recebe uma confirmação fixa e a conversa vai para a equipe (`aguardando_humano`).
 - **Recusado** (tipo, conteúdo que não bate com o tipo, tamanho, quantidade, falha no download): texto fixo dizendo o que é aceito, sem transferir.
-- Com a conversa na equipe, o arquivo é guardado e o virtual continua calado (inclusive na recusa). Entrega repetida do webhook não guarda duas vezes, e o limite por minuto vale para arquivo também.
+- Com a conversa na equipe, o arquivo é guardado e o virtual continua calado. Na recusa, o cliente também não recebe nada, mas a conversa ganha uma nota de `sistema` com o nome saneado e o motivo, só para a equipe ver.
+- Vários arquivos chegando juntos geram uma confirmação e uma transferência só: a situação é lida de novo depois do download (sob uma trava do processo do webhook).
+- Se a conversa for apagada durante o download ("apagar meus dados"), o arquivo é descartado e o cliente não recebe aviso nenhum.
+- Entrega repetida do webhook não guarda duas vezes, e o limite por minuto vale para arquivo também.
 
 Como o download é feito (`arquivos.py`):
 
 1. O tipo declarado precisa ser `application/pdf`, `image/jpeg` ou `image/png`. Outro nem é baixado.
 2. `GET https://graph.facebook.com/<versão>/<id da mídia>?phone_number_id=...` com o token do WhatsApp devolve o endereço e o tamanho declarado. Acima de `ARQUIVO_MAXIMO_MB`, para aqui.
 3. O endereço só é usado se for `https`, sem usuário e senha, na porta 443 e no domínio `lookaside.fbsbx.com` (o que a documentação da Cloud API mostra). Qualquer outro, inclusive IP, é recusado sem pedido de rede, e o token nunca vai para outro domínio. Redirecionamento só é seguido se o destino passar na mesma conferência (até 3).
-4. O arquivo é lido em pedaços e cortado assim que passa do limite, mesmo que o tamanho declarado tenha mentido. Tudo tem 60 segundos no máximo.
+4. O arquivo é lido em pedaços e cortado assim que passa do limite, mesmo que o tamanho declarado tenha mentido. Tudo tem 60 segundos no máximo. O log do `httpx` fica em WARNING, para o endereço de download (que identifica o arquivo) nunca ir para o log.
 5. O tipo é conferido pelos primeiros bytes (assinatura de PDF, JPEG ou PNG) e precisa ser o declarado.
 
 Se a Meta passar a servir arquivos por outro domínio, o download falha fechado (o cliente recebe a recusa) até o domínio entrar em `DOMINIOS_DE_DOWNLOAD`.

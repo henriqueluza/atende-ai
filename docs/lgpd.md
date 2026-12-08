@@ -18,7 +18,7 @@ O que **não** é guardado: nome do perfil, foto de perfil, áudio, vídeo, figu
 
 - **Onde ficam:** junto da conversa, numa tabela própria, com apagamento em cascata pela conversa. **Nunca** no acervo: o que o cliente manda não vira fonte de resposta ([ADR 0012](adr/0012-acoes-pela-conversa.md), item 8).
 - **Quem vê:** só a equipe, pelas rotas `/conversas` (com o token da equipe). O download sai sempre como anexo, para nenhum navegador abrir o conteúdo sozinho.
-- **Quem não vê:** o modelo (o conteúdo nunca vai à Anthropic), o core-api e os logs. O log registra só o id do arquivo e o motivo de uma recusa, nunca o nome, a legenda ou o conteúdo.
+- **Quem não vê:** o modelo (o conteúdo nunca vai à Anthropic), o core-api e os logs. O log registra só o id do arquivo e o motivo de uma recusa, nunca o nome, a legenda, o conteúdo ou o endereço de download da Meta (o log do `httpx` fica em WARNING).
 - **O que vai para o histórico:** uma mensagem do cliente com o nome saneado e a legenda. Como qualquer mensagem, ela pode ir ao modelo nas falas anteriores (com `LLM_PROVIDER=anthropic`).
 - **Limites:** `ARQUIVO_MAXIMO_MB` (padrão 10) por arquivo e `ARQUIVOS_POR_CONVERSA` (padrão 20).
 - **Dado sensível:** um exame ou documento pessoal é dado pessoal sensível na maioria dos casos. O cliente escolhe enviar; o aviso de privacidade não fala de arquivos especificamente.
