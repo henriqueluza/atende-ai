@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 // @ts-expect-error módulo JavaScript do processo principal, sem tipos
@@ -254,5 +256,17 @@ describe('salvarArquivoDaConversa', () => {
       salvarArquivoDaConversa(CONVERSA, ARQUIVO, { ...m, baixar: (p: unknown) => backend.baixarArquivo(p) }),
     ).rejects.toMatchObject({ tipo: 'recusado', message: expect.stringContaining('não está mais no servidor') });
     expect(registro.dialogos).toEqual([]);
+  });
+});
+
+describe('canal da tela', () => {
+  it('baixarArquivo não está entre as operações que a tela pode chamar: os bytes nunca vão para ela', () => {
+    // main.mjs importa o Electron e não roda no vitest; a lista de operações é conferida pelo texto.
+    const main = readFileSync(new URL('../electron/main.mjs', import.meta.url), 'utf8');
+    const lista = /const METODOS = new Set\(\[([\s\S]*?)\]\)/.exec(main)?.[1] ?? '';
+    expect(lista).toContain("'detalharConversa'");
+    expect(lista).not.toContain('baixarArquivo');
+    const preload = readFileSync(new URL('../electron/preload.cjs', import.meta.url), 'utf8');
+    expect(preload).toContain("ipcRenderer.invoke('atende:salvar-arquivo', conversa, arquivo)");
   });
 });
