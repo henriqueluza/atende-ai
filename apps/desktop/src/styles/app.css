@@ -46,6 +46,10 @@ mark { background: var(--accent-tint); color: inherit; border-radius: 2px; paddi
 .barra-busca input::placeholder { color: var(--faint); }
 .barra-busca kbd { position: absolute; right: 8px; top: 6px; height: 20px; padding: 0 6px; border-radius: 4px; background: var(--raised); color: var(--muted); font: 12px/20px var(--font); }
 .barra-direita { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.andamento-global { display: inline-flex; min-width: 0; }
+.andamento-global .pilula { max-width: 280px; min-width: 0; font-variant-numeric: tabular-nums; }
+.andamento-global .texto { overflow: hidden; text-overflow: ellipsis; }
+.andamento-global .pilula:hover { color: var(--text); }
 
 .folha { margin: 0 var(--sheet-inset) var(--sheet-inset) 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sheet); overflow: hidden; display: flex; min-height: 0; }
 .rolagem { flex: 1; min-width: 0; overflow-y: auto; padding: var(--pad); scrollbar-gutter: stable; }
@@ -407,6 +411,8 @@ button.balao.atendente[aria-pressed='true'] { border-color: var(--text); }
   .campo-resposta .btn { min-width: 40px; }
   .pergunta .btn { flex: 1; }
   .barra-direita .pilula { display: none; }
+  /* O arquivo sendo salvo continua visível na janela estreita: é a única pista de qual conversa ele é. */
+  .barra-direita .andamento-global .pilula { display: inline-flex; max-width: 180px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }

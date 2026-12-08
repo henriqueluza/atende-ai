@@ -1,9 +1,9 @@
 import { ChevronRight, Download } from 'lucide-react';
 import { useState } from 'react';
 
-import type { ArquivoDaConversa, ResultadoDoSalvar, TipoDeArquivo } from '../api';
+import type { ArquivoDaConversa, TipoDeArquivo } from '../api';
+import type { Andamento } from '../api/salvamentos';
 import { IconeDoFormato } from '../components/Comuns';
-import { mensagemDe } from '../contexto';
 import { quando, tamanho } from '../texto';
 
 export const NOME_DO_TIPO: Record<TipoDeArquivo, string> = {
@@ -11,12 +11,6 @@ export const NOME_DO_TIPO: Record<TipoDeArquivo, string> = {
   'image/jpeg': 'JPG',
   'image/png': 'PNG',
 };
-
-type Andamento =
-  | { fase: 'salvando' }
-  | { fase: 'salvo'; nome: string }
-  | { fase: 'exemplo' }
-  | { fase: 'falhou'; motivo: string };
 
 export function textoDoAndamento(andamento: Andamento | undefined): string {
   switch (andamento?.fase) {
@@ -33,55 +27,40 @@ export function textoDoAndamento(andamento: Andamento | undefined): string {
   }
 }
 
+interface Propriedades {
+  conversa: string;
+  arquivos: ArquivoDaConversa[];
+  /** Por id de arquivo. Vem do App: sobrevive a trocar de conversa e de tela. */
+  andamentos: Record<string, Andamento>;
+  /** Algum arquivo (desta ou de outra conversa) está sendo salvo. */
+  ocupado: boolean;
+  salvar(arquivo: string): void;
+}
+
 /**
  * Os arquivos que o cliente mandou nesta conversa. Sem arquivo, não aparece nada.
  * O conteúdo nunca é mostrado aqui: "Salvar" pede ao processo principal, que pergunta onde gravar.
  */
-export function ArquivosDaConversa({
+export function ArquivosDaConversa(propriedades: Propriedades) {
+  const [aberta, definirAberta] = useState(true);
+  return <PainelDeArquivos {...propriedades} aberta={aberta} alternar={() => definirAberta((a) => !a)} />;
+}
+
+/** O painel sem estado nenhum: tudo vem de fora (é o que os testes de interação dirigem). */
+export function PainelDeArquivos({
   conversa,
   arquivos,
+  andamentos,
+  ocupado,
   salvar,
-}: {
-  conversa: string;
-  arquivos: ArquivoDaConversa[];
-  salvar(arquivo: string): Promise<ResultadoDoSalvar>;
-}) {
-  const [aberta, definirAberta] = useState(true);
-  // Por id de arquivo: a lista se atualiza a cada 5 segundos sem perder o andamento de cada um.
-  const [andamentos, definirAndamentos] = useState<Record<string, Andamento>>({});
-  const ocupado = Object.values(andamentos).some((a) => a.fase === 'salvando');
-
+  aberta,
+  alternar,
+}: Propriedades & { aberta: boolean; alternar(): void }) {
   if (arquivos.length === 0) return null;
-
-  const marcar = (id: string, andamento: Andamento | null) =>
-    definirAndamentos((antes) => {
-      const { [id]: _antigo, ...resto } = antes;
-      return andamento ? { ...resto, [id]: andamento } : resto;
-    });
-
-  async function salvarArquivo(id: string) {
-    if (ocupado) return;
-    marcar(id, { fase: 'salvando' });
-    try {
-      const resultado = await salvar(id);
-      if (resultado.situacao === 'salvo') marcar(id, { fase: 'salvo', nome: resultado.nome });
-      else if (resultado.situacao === 'exemplo') marcar(id, { fase: 'exemplo' });
-      else marcar(id, null); // cancelou o diálogo: volta como estava, sem erro
-    } catch (erro) {
-      marcar(id, { fase: 'falhou', motivo: mensagemDe(erro) });
-    }
-  }
-
   const lista = `arquivos-${conversa}`;
   return (
     <section className="arquivos-conversa" aria-label="Arquivos do cliente">
-      <button
-        type="button"
-        className="arquivos-cabeca"
-        aria-expanded={aberta}
-        aria-controls={lista}
-        onClick={() => definirAberta((a) => !a)}
-      >
+      <button type="button" className="arquivos-cabeca" aria-expanded={aberta} aria-controls={lista} onClick={alternar}>
         <ChevronRight aria-hidden="true" />
         Arquivos do cliente
         <span className="conta num">{arquivos.length}</span>
@@ -115,7 +94,9 @@ export function ArquivosDaConversa({
                 aria-disabled={ocupado || undefined}
                 aria-label={`${salvando ? 'Salvando' : 'Salvar'} ${arquivo.nome}`}
                 aria-describedby={situacao}
-                onClick={() => void salvarArquivo(arquivo.id)}
+                onClick={() => {
+                  if (!ocupado) salvar(arquivo.id);
+                }}
               >
                 <Download aria-hidden="true" />
                 {salvando ? 'Salvando…' : 'Salvar'}

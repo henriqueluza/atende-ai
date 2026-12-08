@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowDown, ChevronRight, CircleAlert, SendHorizontal, Trash2, Undo2 } from 'lucide-react';
-import { useLayoutEffect, useRef, useState, useEffect, type MutableRefObject } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, useEffect, type MutableRefObject } from 'react';
 
 import type {
   AutorDaMensagem,
@@ -10,7 +10,8 @@ import type {
 } from '../api';
 import { Falha, Vazio, Osso } from '../components/Estados';
 import { Menu } from '../components/Menu';
-import { irPara, mensagemDe, useApp, useAtualizacao } from '../contexto';
+import { andamentosDaConversa, emAndamento } from '../api/salvamentos';
+import { irPara, mensagemDe, useApp, useAtualizacao, useSalvamentos } from '../contexto';
 import { diaDe, horaDe, plural, quandoCurto, score, partesDoTrecho } from '../texto';
 import { ApagarConversa } from './ApagarConversa';
 import { ArquivosDaConversa } from './ArquivosDaConversa';
@@ -184,8 +185,10 @@ function Atendimento({
   rascunhos: Map<string, string>;
   aoMudarLista(): void;
 }) {
-  const { servidor, avisar } = useApp();
+  const { servidor, avisar, salvamentos } = useApp();
   const detalhe = useAtualizacao(() => servidor.detalharConversa(id), [servidor, id], { igual: mesmaConversa });
+  const todosOsSalvamentos = useSalvamentos();
+  const andamentos = useMemo(() => andamentosDaConversa(todosOsSalvamentos, id), [todosOsSalvamentos, id]);
   const [apagando, definirApagando] = useState(false);
   const [devolvendo, definirDevolvendo] = useState(false);
   const irAoFim = useRef(false);
@@ -281,7 +284,16 @@ function Atendimento({
       <ArquivosDaConversa
         conversa={id}
         arquivos={conversa.arquivos}
-        salvar={(arquivo) => servidor.salvarArquivo(id, arquivo)}
+        andamentos={andamentos}
+        ocupado={emAndamento(todosOsSalvamentos) !== null}
+        salvar={(arquivo) => {
+          const escolhido = conversa.arquivos.find((a) => a.id === arquivo);
+          if (!escolhido) return;
+          void salvamentos.salvar(
+            { conversa: id, arquivo, nome: escolhido.nome, telefone: conversa.telefone },
+            (c, a) => servidor.salvarArquivo(c, a),
+          );
+        }}
       />
       <Fio id={id} mensagens={conversa.mensagens} irAoFim={irAoFim} />
       <Responder
