@@ -9,6 +9,30 @@ x-servico-python: &servico-python
     dockerfile: infra/Dockerfile
   restart: unless-stopped
 
+# O que o serviço do agente e o webhook do WhatsApp têm em comum. O token das rotas da equipe
+# (AGENT_TOKEN) fica de fora: só o serviço do agente recebe, nunca o webhook.
+x-ambiente-do-agente: &ambiente-do-agente
+  MCP_SERVER_URL: http://mcp-server:8001/mcp
+  MCP_SERVER_TOKEN: ${MCP_SERVER_TOKEN:?rode python infra/gerar_tokens.py}
+  LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+  LLM_MODEL: ${LLM_MODEL:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  SCORE_MINIMO: ${SCORE_MINIMO:-}
+  # As conversas do WhatsApp ficam no mesmo banco, em tabelas próprias.
+  DATABASE_URL: postgresql://db:5432/${POSTGRES_DB}
+  PGUSER: ${POSTGRES_USER}
+  PGPASSWORD: ${POSTGRES_PASSWORD}
+  WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-fake}
+  WHATSAPP_NUMERO_ID: ${WHATSAPP_NUMERO_ID:-}
+  WHATSAPP_TOKEN: ${WHATSAPP_TOKEN:-}
+  WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+  WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+  WHATSAPP_API_VERSAO: ${WHATSAPP_API_VERSAO:-}
+  NEGOCIO_NOME: ${NEGOCIO_NOME:-}
+  RETENCAO_DIAS: ${RETENCAO_DIAS:-}
+  TRANSFERIR_APOS: ${TRANSFERIR_APOS:-}
+  LIMITE_POR_MINUTO: ${LIMITE_POR_MINUTO:-}
+
 services:
   db:
     image: pgvector/pgvector:pg17
@@ -82,27 +106,10 @@ services:
   agent:
     <<: *servico-python
     command: uvicorn agent.servico:criar_app --factory --host 0.0.0.0 --port 8002
-    environment: &ambiente-do-agente
-      MCP_SERVER_URL: http://mcp-server:8001/mcp
-      MCP_SERVER_TOKEN: ${MCP_SERVER_TOKEN:?rode python infra/gerar_tokens.py}
-      LLM_PROVIDER: ${LLM_PROVIDER:-fake}
-      LLM_MODEL: ${LLM_MODEL:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      SCORE_MINIMO: ${SCORE_MINIMO:-}
-      # As conversas do WhatsApp ficam no mesmo banco, em tabelas próprias.
-      DATABASE_URL: postgresql://db:5432/${POSTGRES_DB}
-      PGUSER: ${POSTGRES_USER}
-      PGPASSWORD: ${POSTGRES_PASSWORD}
-      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-fake}
-      WHATSAPP_NUMERO_ID: ${WHATSAPP_NUMERO_ID:-}
-      WHATSAPP_TOKEN: ${WHATSAPP_TOKEN:-}
-      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
-      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
-      WHATSAPP_API_VERSAO: ${WHATSAPP_API_VERSAO:-}
-      NEGOCIO_NOME: ${NEGOCIO_NOME:-}
-      RETENCAO_DIAS: ${RETENCAO_DIAS:-}
-      TRANSFERIR_APOS: ${TRANSFERIR_APOS:-}
-      LIMITE_POR_MINUTO: ${LIMITE_POR_MINUTO:-}
+    environment:
+      <<: *ambiente-do-agente
+      # Quem usa as rotas da equipe (/perguntas e /conversas): o aplicativo de desktop.
+      AGENT_TOKEN: ${AGENT_TOKEN:?rode python infra/gerar_tokens.py}
     ports:
       - "127.0.0.1:${AGENT_PORT:-8002}:8002"
     depends_on:

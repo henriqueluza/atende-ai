@@ -20,7 +20,10 @@ python -m agent.cli ingest tabela-de-precos.pdf --visibilidade publico
 python -m agent.cli avaliar ml/avaliacao/perguntas.jsonl --versao "$(git rev-parse --short HEAD)"
 
 # O mesmo atendente por HTTP (no docker compose ele já sobe, na porta 8002).
+# O token da equipe sai do .env sem aparecer na tela.
+AGENT_TOKEN=$(grep '^AGENT_TOKEN=' .env | cut -d= -f2-)
 curl -X POST localhost:8002/perguntas -H 'content-type: application/json' \
+  -H "Authorization: Bearer $AGENT_TOKEN" \
   -d '{"pergunta": "Qual o horário de funcionamento?"}'
 # {"texto": "...", "fontes": [{"trecho", "documento", "score"}], "respondeu": true}
 ```
@@ -40,6 +43,7 @@ ANTHROPIC_API_KEY=sua-chave
 | `AGENT_HOSTS` | `localhost,127.0.0.1,agent` | Valores de `Host` que o serviço HTTP aceita |
 | `MCP_SERVER_URL` | `http://localhost:8001/mcp` | Onde está o servidor MCP |
 | `MCP_SERVER_TOKEN` | obrigatório | Token que o servidor MCP exige, lido do `.env`. Sem ele o serviço, o webhook e os comandos `ask` e `conversar` não iniciam |
+| `AGENT_TOKEN` | obrigatório no serviço HTTP | Token que as rotas da equipe exigem (`/perguntas`, `/conversas`), lido do `.env`. Sem ele o serviço não inicia. O webhook e o terminal não usam |
 | `CORE_API_URL` | `http://localhost:8000` | Onde está o core-api (só `ingest` e `avaliar` usam). Fora desta máquina, só com `https://` |
 | `CORE_API_TOKEN_ADMIN` | obrigatório para `ingest` e `avaliar` | Token de quem administra o acervo, lido do `.env`. O atendente não recebe este token: ele só chega ao acervo pelo servidor MCP |
 
@@ -92,7 +96,11 @@ python -m agent.cli conversar
 | `POST /conversas/{id}/devolver` | Devolve ao atendente virtual |
 | `DELETE /conversas/{id}` | Apaga a conversa e as mensagens |
 
-Estas rotas não têm autenticação: a porta 8002 fica presa em `127.0.0.1` e **não deve ser exposta**.
+Estas rotas e `/perguntas` exigem `Authorization: Bearer <AGENT_TOKEN>` ([ADR 0011](../../docs/adr/0011-autenticacao-entre-os-servicos.md)); sem ele a resposta é `401`. Só `/health` é aberto. O token é um só para a equipe e não identifica a pessoa, então a porta 8002 continua presa em `127.0.0.1` e **não deve ser exposta**.
+
+```bash
+curl -H "Authorization: Bearer $AGENT_TOKEN" http://localhost:8002/conversas
+```
 
 ### Ligar numa conta real
 

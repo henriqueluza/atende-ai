@@ -19,7 +19,7 @@ def anyio_backend():
 @pytest.fixture(scope="session")
 def tokens_de_teste() -> dict[str, str]:
     """Tokens sorteados a cada execução: nenhum valor fixo fica no repositório."""
-    return {nome: secrets.token_urlsafe(32) for nome in ("admin", "busca", "mcp")}
+    return {nome: secrets.token_urlsafe(32) for nome in ("admin", "busca", "mcp", "equipe")}
 
 
 @pytest.fixture(autouse=True)
@@ -28,6 +28,7 @@ def tokens_no_ambiente(monkeypatch, tokens_de_teste):
     monkeypatch.setenv("CORE_API_TOKEN_ADMIN", tokens_de_teste["admin"])
     monkeypatch.setenv("CORE_API_TOKEN_BUSCA", tokens_de_teste["busca"])
     monkeypatch.setenv("MCP_SERVER_TOKEN", tokens_de_teste["mcp"])
+    monkeypatch.setenv("AGENT_TOKEN", tokens_de_teste["equipe"])
 
 
 @pytest.fixture
@@ -59,3 +60,9 @@ def url_postgres_limpo():
             "DROP TABLE IF EXISTS mensagens, conversas, avaliacoes, arquivos, trechos, documentos"
         )
     return url
+
+
+@pytest.fixture
+def como_equipe(tokens_de_teste) -> dict[str, str]:
+    """Cabeçalho de quem usa as rotas da equipe no serviço do agente (aplicativo de desktop)."""
+    return {"Authorization": f"Bearer {tokens_de_teste['equipe']}"}

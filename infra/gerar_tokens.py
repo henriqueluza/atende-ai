@@ -17,7 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VARIAVEIS = ("CORE_API_TOKEN_ADMIN", "CORE_API_TOKEN_BUSCA", "MCP_SERVER_TOKEN")
+VARIAVEIS = ("CORE_API_TOKEN_ADMIN", "CORE_API_TOKEN_BUSCA", "MCP_SERVER_TOKEN", "AGENT_TOKEN")
 TITULO = "# --- Tokens entre os serviços (gerados por infra/gerar_tokens.py) ---"
 
 

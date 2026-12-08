@@ -37,7 +37,9 @@ Regras:
 - O token nunca é escrito em log, mensagem de erro ou na tela do aplicativo.
 - Fora da própria máquina o token só viaja por HTTPS: o aplicativo e a linha de comando recusam endereço remoto sem `https://`.
 
-O servidor MCP segue o mesmo molde, com um token só: `MCP_SERVER_TOKEN`, de quem o chama (serviço do agente, webhook do WhatsApp e linha de comando). Ele tem que ser diferente do token que o servidor usa no núcleo. O serviço do agente vem no próximo PR.
+O servidor MCP segue o mesmo molde, com um token só: `MCP_SERVER_TOKEN`, de quem o chama (serviço do agente, webhook do WhatsApp e linha de comando). Ele tem que ser diferente do token que o servidor usa no núcleo.
+
+O serviço do agente fecha o desenho com o `AGENT_TOKEN`, exigido nas rotas da equipe (`/perguntas` e `/conversas`). Quem o tem é o aplicativo de desktop. O contêiner do webhook do WhatsApp, que roda o mesmo código e é o único feito para receber a internet, não recebe este token, e o serviço recusa subir se ele for igual ao `MCP_SERVER_TOKEN` (que o webhook tem). No aplicativo, o token é escolhido pelo serviço chamado e não pelo endereço: dois serviços configurados no mesmo endereço não recebem o token um do outro.
 
 ## Alternativas consideradas
 
@@ -54,6 +56,6 @@ O servidor MCP segue o mesmo molde, com um token só: `MCP_SERVER_TOKEN`, de que
 - A regra de visibilidade ganha uma trava independente das outras três: o token do servidor MCP não lê conteúdo interno, mesmo que ele peça.
 - O token não expira. Para trocar: `python infra/gerar_tokens.py --trocar` e recriar os serviços. Quem consegue ler o `.env` tem o acesso; a proteção é contra outros programas, páginas abertas no navegador e a rede, não contra quem já usa a máquina como o mesmo usuário.
 - Dentro do `docker compose` os serviços conversam sem TLS: o token trafega na rede interna do Docker.
-- O aplicativo de desktop lê o token do `.env` do projeto (ou da variável de ambiente), no processo principal. Quando houver instalador, vai precisar de um campo em Configurações, guardado no cofre do sistema operacional.
+- O aplicativo de desktop lê os seus dois tokens (administração do core-api e rotas da equipe) do `.env` do projeto (ou da variável de ambiente), no processo principal. Quando houver instalador, vai precisar de um campo em Configurações, guardado no cofre do sistema operacional.
 - Não há limite de tentativas. Com um token sorteado deste tamanho, adivinhar é inviável; rever se algum serviço for exposto à internet.
 - Não há identidade por pessoa nem registro de quem fez o quê. Rever quando houver mais de um usuário.

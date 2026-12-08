@@ -74,19 +74,21 @@ async function lerEnderecos() {
 }
 
 /**
- * Token de administração do core-api: da variável de ambiente ou, rodando pelo repositório,
- * do .env do projeto. Fica só neste processo: a tela nunca recebe o valor.
+ * Os tokens que os serviços exigem (administração do core-api e rotas da equipe do agente): da
+ * variável de ambiente ou, rodando pelo repositório, do .env do projeto. Ficam só neste
+ * processo: a tela nunca recebe os valores.
  */
 async function lerTokens() {
-  let doArquivo = null;
+  let env = null;
   if (!app.isPackaged) {
     try {
-      doArquivo = lerDoEnv(await readFile(ENV_DO_PROJETO, 'utf8'), 'CORE_API_TOKEN_ADMIN');
+      env = await readFile(ENV_DO_PROJETO, 'utf8');
     } catch {
-      doArquivo = null; // sem .env: o backend explica o que falta na primeira chamada
+      env = null; // sem .env: o backend explica o que falta na primeira chamada
     }
   }
-  return { coreApi: validarToken(process.env.CORE_API_TOKEN_ADMIN || doArquivo) };
+  const ler = (variavel) => validarToken(process.env[variavel] || lerDoEnv(env, variavel));
+  return { coreApi: ler('CORE_API_TOKEN_ADMIN'), agente: ler('AGENT_TOKEN') };
 }
 
 async function salvarEnderecos(novos) {

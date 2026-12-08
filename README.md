@@ -66,7 +66,8 @@ PDF e imagem também entram, por uma fila. O comando volta na hora e o documento
 
 ```bash
 python -m agent.cli ingest tabela-de-precos.pdf --visibilidade publico
-curl -s localhost:8000/documentos        # mostra a situação: na_fila, extraindo, indexado ou falhou
+# Mostra a situação: na_fila, extraindo, indexado ou falhou. O token sai do .env sem aparecer na tela.
+curl -s -H "Authorization: Bearer $(grep '^CORE_API_TOKEN_ADMIN=' .env | cut -d= -f2-)" localhost:8000/documentos
 ```
 
 Quem administra o acervo usa o aplicativo de desktop: `cd apps/desktop && npm ci && npm start` ([como rodar](apps/desktop/README.md)).
@@ -101,6 +102,7 @@ Todas ficam no `.env` (que nunca vai para o Git). Os padrões do `.env.example` 
 | `POSTGRES_PASSWORD` | sorteada | Senha do banco. Sorteada só quando falta; ver [Senha do banco](#senha-do-banco) |
 | `CORE_API_TOKEN_ADMIN`, `CORE_API_TOKEN_BUSCA` | sorteados | Quem pode chamar o core-api: administração (aplicativo e linha de comando) e só busca pública (servidor MCP). Ver [ADR 0011](docs/adr/0011-autenticacao-entre-os-servicos.md) |
 | `MCP_SERVER_TOKEN` | sorteado | Quem pode chamar o servidor MCP: serviço do agente, webhook do WhatsApp e linha de comando |
+| `AGENT_TOKEN` | sorteado | Quem pode usar as rotas da equipe no serviço do agente (`/perguntas`, `/conversas`): o aplicativo de desktop. O webhook não recebe |
 | `DB_PORT`, `CORE_API_PORT`, `MCP_SERVER_PORT`, `AGENT_PORT`, `WHATSAPP_PORT` | `5432`, `8000`, `8001`, `8002`, `8003` | Portas na sua máquina (só em `127.0.0.1`) |
 | `OCR_PROVIDER`, `OCR_IDIOMA` | `tesseract`, `por` | Leitura de imagem e PDF escaneado. `nenhum` desliga |
 | `BUSCA_MODO`, `BUSCA_PESO_SEMANTICO` | `hibrida`, `0.5` | Modo padrão da busca e quanto vale o embedding na híbrida |
@@ -211,6 +213,28 @@ A regra de visibilidade tem três travas independentes, e há teste para cada um
 Cada parte tem um README com mais detalhe: [core-api](services/core-api/README.md), [mcp-server](services/mcp-server/README.md) (o contrato), [agent](services/agent/README.md), [desktop](apps/desktop/README.md), [ml](ml/README.md), [infra](infra/README.md), [tests](tests/README.md).
 
 ## Registro de mudanças
+
+### Autenticação entre os serviços, parte 3: serviço do agente (2026-12-07)
+
+Última parte da [ADR 0011](docs/adr/0011-autenticacao-entre-os-servicos.md). Agora todo serviço confere quem o chama.
+
+**O que foi feito**
+- As rotas da equipe (`/perguntas`, `/conversas`) só atendem quem apresenta o token (`AGENT_TOKEN`). Sem token: `401`. `/health` continua aberto.
+- Sem o token, ou com ele igual ao `MCP_SERVER_TOKEN`, o serviço não sobe.
+- O contêiner do webhook do WhatsApp não recebe este token: quem tomar a peça exposta à internet não lê as conversas por aqui.
+- O aplicativo de desktop envia o token nas telas "Testar atendente" e "Conversas". Cada token só vai para o seu serviço.
+- `python infra/gerar_tokens.py` sorteia também este token.
+
+**Como verificar**
+- `pytest services/agent/tests/test_autenticacao_agente.py`: cada rota sem token, com token errado e com os tokens dos outros serviços.
+- `cd apps/desktop && npm test`: o token certo em cada pedido e nenhum em `/health`.
+
+**Quem já tinha o sistema rodando**
+- `python infra/gerar_tokens.py` (acrescenta o token novo ao `.env`), `docker compose up -d --build` e abrir o aplicativo de novo.
+
+**Limitações conhecidas**
+- O token não expira e não identifica a pessoa: quem lê o `.env` tem o acesso, e não há registro de quem respondeu cada conversa.
+- No aplicativo, os tokens vêm do `.env` do projeto. Ainda não há campo em Configurações (vai ser preciso quando houver instalador).
 
 ### Autenticação entre os serviços, parte 2: servidor MCP (2026-12-07)
 

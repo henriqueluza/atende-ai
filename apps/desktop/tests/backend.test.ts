@@ -6,8 +6,11 @@ import { criarBackend, lerDoEnv, validarEndereco, validarToken } from '../electr
 const ENDERECOS = { coreApi: 'http://localhost:8000', mcp: 'http://localhost:8001', agente: 'http://localhost:8002' };
 const ID = '00000000-0000-4000-8000-000000000001';
 const TOKEN = 't'.repeat(40);
+const TOKEN_DO_AGENTE = 'a'.repeat(40);
+const TOKENS = { coreApi: TOKEN, agente: TOKEN_DO_AGENTE };
+type Tokens = { coreApi?: string | null; agente?: string | null };
 
-function redeFalsa(status: number, corpo: unknown, tokens: { coreApi?: string | null } = { coreApi: TOKEN }) {
+function redeFalsa(status: number, corpo: unknown, tokens: Tokens = TOKENS, enderecos = ENDERECOS) {
   const chamadas: { url: string; metodo: string; corpo?: string; autorizacao?: string }[] = [];
   const buscar = async (url: URL, opcoes: RequestInit) => {
     const cabecalhos = opcoes.headers as Record<string, string>;
@@ -19,7 +22,7 @@ function redeFalsa(status: number, corpo: unknown, tokens: { coreApi?: string | 
     });
     return new Response(status === 204 ? null : JSON.stringify(corpo), { status });
   };
-  return { chamadas, backend: criarBackend(ENDERECOS, buscar, tokens) };
+  return { chamadas, backend: criarBackend(enderecos, buscar, tokens) };
 }
 
 describe('validarEndereco', () => {
@@ -94,7 +97,7 @@ describe('backend', () => {
       redeFalsa(422, { detail: 'O documento não tem texto para indexar.' }).backend.enviarDocumento({ nome: 'a.md', conteudo: ' ', visibilidade: 'publico' }),
     ).rejects.toMatchObject({ tipo: 'recusado', message: 'O documento não tem texto para indexar.' });
     await expect(redeFalsa(503, {}).backend.listarDocumentos()).rejects.toMatchObject({ tipo: 'fora_do_ar' });
-    const semRede = criarBackend(ENDERECOS, async () => { throw new TypeError('fetch failed'); }, { coreApi: TOKEN });
+    const semRede = criarBackend(ENDERECOS, async () => { throw new TypeError('fetch failed'); }, TOKENS);
     await expect(semRede.listarDocumentos()).rejects.toMatchObject({ tipo: 'fora_do_ar' });
     expect(await semRede.saude()).toEqual({ coreApi: 'fora_do_ar', mcp: 'fora_do_ar', agente: 'fora_do_ar' });
   });
@@ -164,8 +167,8 @@ describe('backend', () => {
   });
 });
 
-describe('token do core-api', () => {
-  it('vai em todo pedido ao core-api e em nenhum outro', async () => {
+describe('tokens dos serviços', () => {
+  it('cada token vai só nos pedidos ao seu serviço, e nenhum em /health', async () => {
     const { backend, chamadas } = redeFalsa(200, {});
     await backend.listarDocumentos();
     await backend.buscar({ pergunta: 'oi', k: 3, visibilidade: 'interno' });
@@ -173,12 +176,20 @@ describe('token do core-api', () => {
     await backend.listarConversas();
     await backend.saude();
 
-    const doCoreApi = chamadas.filter((c) => c.url.startsWith(ENDERECOS.coreApi) && !c.url.endsWith('/health'));
-    const outros = chamadas.filter((c) => !doCoreApi.includes(c));
-    expect(doCoreApi).toHaveLength(2);
-    expect(doCoreApi.every((c) => c.autorizacao === `Bearer ${TOKEN}`)).toBe(true);
-    expect(outros).toHaveLength(5); // dois do agente e três de /health
-    expect(outros.every((c) => c.autorizacao === undefined)).toBe(true);
+    const saude = chamadas.filter((c) => c.url.endsWith('/health'));
+    const de = (base: string) => chamadas.filter((c) => c.url.startsWith(base) && !saude.includes(c));
+    expect(de(ENDERECOS.coreApi).map((c) => c.autorizacao)).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN}`]);
+    expect(de(ENDERECOS.agente).map((c) => c.autorizacao)).toEqual([`Bearer ${TOKEN_DO_AGENTE}`, `Bearer ${TOKEN_DO_AGENTE}`]);
+    expect(saude).toHaveLength(3);
+    expect(saude.every((c) => c.autorizacao === undefined)).toBe(true);
+  });
+
+  it('com dois serviços no mesmo endereço, o token de um não vai para o outro', async () => {
+    const juntos = { ...ENDERECOS, agente: ENDERECOS.coreApi };
+    const { backend, chamadas } = redeFalsa(200, {}, TOKENS, juntos);
+    await backend.listarDocumentos();
+    await backend.listarConversas();
+    expect(chamadas.map((c) => c.autorizacao)).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN_DO_AGENTE}`]);
   });
 
   it('sem token, explica como gerar e não chega à rede', async () => {
@@ -192,11 +203,26 @@ describe('token do core-api', () => {
     }
   });
 
+  it('sem o token do agente, as telas do atendente explicam e não chegam à rede; o acervo segue', async () => {
+    for (const agente of [undefined, null, 'curto', `${TOKEN_DO_AGENTE}\r\nx-outro: 1`]) {
+      const { backend, chamadas } = redeFalsa(200, {}, { coreApi: TOKEN, agente });
+      for (const pedido of [backend.perguntarAoAtendente({ pergunta: 'oi' }), backend.listarConversas()]) {
+        await expect(pedido).rejects.toMatchObject({ tipo: 'recusado', message: expect.stringContaining('gerar_tokens.py') });
+      }
+      expect(chamadas).toHaveLength(0);
+      await backend.listarDocumentos();
+      expect(chamadas).toHaveLength(1);
+    }
+  });
+
   it('token recusado pelo servidor vira uma mensagem que diz onde conferir', async () => {
     const { backend } = redeFalsa(401, { detail: 'Token ausente ou inválido.' });
     const erro = await backend.listarDocumentos().catch((e: Error) => e);
     expect(erro).toMatchObject({ tipo: 'recusado', message: expect.stringContaining('CORE_API_TOKEN_ADMIN') });
     expect((erro as Error).message).not.toContain(TOKEN);
+    const doAgente = await backend.listarConversas().catch((e: Error) => e);
+    expect(doAgente).toMatchObject({ tipo: 'recusado', message: expect.stringContaining('AGENT_TOKEN') });
+    expect((doAgente as Error).message).not.toContain(TOKEN_DO_AGENTE);
   });
 
   it('validarToken só aceita 32 ou mais caracteres visíveis, sem espaço', () => {
