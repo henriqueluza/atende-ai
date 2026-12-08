@@ -22,7 +22,7 @@ from agent.atendente import SCORE_MINIMO, Buscar, ErroDeBusca
 from agent.atendimento import Atendimento, ConversaNaoEncontrada
 from agent.autenticacao import Autenticacao, token_da_equipe
 from agent.canal import TAMANHO_MAXIMO, ErroDeCanal
-from agent.cli import buscar_no_mcp, carregar_env, escolher_llm
+from agent.cli import buscar_no_mcp, carregar_env, escolher_llm, ferramentas_no_mcp
 from agent.config import montar_atendimento
 from agent.conversas import ConversasIndisponiveis, Mensagem, Resumo, mascarar
 from agent.llm import LLM, SEM_RESPOSTA, ErroDoLLM
@@ -129,7 +129,9 @@ def criar_app(
     buscar = buscar or buscar_no_mcp()  # sem o token do servidor MCP o serviço não sobe
     llm = llm or escolher_llm()  # configuração inválida impede o início
     score_minimo = float(os.environ.get("SCORE_MINIMO") or SCORE_MINIMO)
-    atendimento = atendimento or montar_atendimento(buscar=buscar, llm=llm)
+    if atendimento is None:
+        # As ferramentas do mesmo servidor MCP: a rota da agenda da conversa consulta por elas.
+        atendimento = montar_atendimento(buscar=buscar, llm=llm, ferramentas=ferramentas_no_mcp())
 
     app = FastAPI(title="atende-ai agente", lifespan=limpeza_periodica(atendimento))
     # O último a entrar é o primeiro a rodar: confere o Host e depois o token, antes das rotas.

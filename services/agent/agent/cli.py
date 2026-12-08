@@ -266,7 +266,8 @@ def buscar_no_mcp(ambiente: Mapping[str, str] | None = None) -> Buscar:
 def ferramentas_no_mcp(ambiente: Mapping[str, str] | None = None) -> Ferramentas:
     """As outras ferramentas do mesmo servidor MCP (agenda), para o atendimento do WhatsApp.
 
-    O `ask`, o `conversar` e o /perguntas não usam: lá o atendente só busca e redige.
+    O `ask`, o `conversar` e o /perguntas não usam: lá o atendente só busca e redige. O
+    serviço HTTP usa na rota da equipe com a agenda da conversa.
     """
     return ferramentas_por_mcp(*_mcp_do_ambiente(ambiente))
 

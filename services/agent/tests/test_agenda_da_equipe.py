@@ -11,7 +11,7 @@ import uuid
 import anyio
 import pytest
 from agenda_falsa import TODAS
-from agent import agenda_da_equipe
+from agent import agenda_da_equipe, servico
 from agent.atendente import ferramentas_por_mcp
 from agent.llm import LLMFalso
 from agent.servico import criar_app as criar_servico
@@ -268,3 +268,14 @@ async def test_servidor_lento_e_503_dentro_do_limite(conversas, monkeypatch):
         )
 
     assert (resposta.status_code, resposta.json()) == (503, INDISPONIVEL)
+
+
+def test_o_servico_monta_o_atendimento_com_as_ferramentas_do_servidor_mcp(monkeypatch):
+    """Sem isso a rota responderia sempre disponivel false (achado na conferência ao vivo)."""
+    ferramentas, recebido = object(), {}
+    monkeypatch.setattr(servico, "ferramentas_no_mcp", lambda: ferramentas)
+    monkeypatch.setattr(servico, "montar_atendimento", lambda **kw: recebido.update(kw))
+
+    servico.criar_app(_sem_busca, LLMFalso())
+
+    assert recebido["ferramentas"] is ferramentas
