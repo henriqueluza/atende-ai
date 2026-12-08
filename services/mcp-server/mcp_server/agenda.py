@@ -53,6 +53,10 @@ class Cobranca:
     pix_copia_e_cola: str
     situacao: SituacaoDaCobranca
     criada_em: datetime
+    # Do agendamento, lidos junto com a cobrança (não ficam guardados nela): a equipe vê a
+    # cobrança paga de um horário cancelado, que é o caso de devolver dinheiro.
+    inicio: datetime
+    agendamento_situacao: Situacao
 
 
 class Notificado(StrEnum):
@@ -373,15 +377,27 @@ class AgendaMemoria:
                 None,
             )
             if ativa is not None:
-                return ativa, False
+                return self._com_agendamento(ativa), False
             nova = criar(encontrado)
             self._cobrancas[nova.id] = nova
-            return nova, True
+            return self._com_agendamento(nova), True
 
     def cobrancas_do_cliente(self, cliente: str, limite: int) -> list[Cobranca]:
         with self._trava:
-            do_cliente = [c for c in self._cobrancas.values() if c.cliente == cliente]
+            do_cliente = [
+                self._com_agendamento(c) for c in self._cobrancas.values() if c.cliente == cliente
+            ]
         return sorted(do_cliente, key=lambda c: c.criada_em, reverse=True)[:limite]
+
+    def _com_agendamento(self, cobranca: Cobranca) -> Cobranca:
+        """A cobrança com o início e a situação atuais do agendamento (como a junção no banco).
+
+        Chamada com a trava já tomada.
+        """
+        agendamento = self._agendamentos[cobranca.agendamento]
+        return replace(
+            cobranca, inicio=agendamento.inicio, agendamento_situacao=agendamento.situacao
+        )
 
     def registrar_pagamento(
         self, cobranca: str, valor_centavos: int | None, agora: datetime

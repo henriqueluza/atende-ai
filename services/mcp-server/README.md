@@ -262,7 +262,7 @@ Vêm junto com a agenda: com catálogo de serviços, o servidor também exige `P
 | `cliente` | texto | `[A-Za-z0-9-]{1,64}` |
 | `agendamento` | texto | O `id` devolvido por `agendar` (`[A-Za-z0-9-]{1,64}`) |
 
-Saída: `{"cobranca": {"id", "agendamento", "servico", "valor_centavos", "pix_copia_e_cola", "situacao": "pendente"}}`.
+Saída: `{"cobranca": {"id", "agendamento", "servico", "valor_centavos", "pix_copia_e_cola", "situacao": "pendente", "inicio", "agendamento_situacao"}}`. Os dois últimos são do agendamento: o início (`AAAA-MM-DDTHH:MM` no fuso do negócio, como em `agendar`) e a situação atual dele (`marcado` ou `cancelado`).
 
 - Só para agendamento do próprio cliente, marcado e com o horário ainda por vir. O de outro cliente, o cancelado e o que não existe recebem a mesma resposta: "Agendamento não encontrado.".
 - **Uma cobrança por agendamento.** Pedir de novo devolve a mesma cobrança, inclusive com dois pedidos ao mesmo tempo (a garantia é do banco: a linha do agendamento fica travada enquanto a cobrança é gerada, e um índice único não deixa existir duas ativas).
@@ -278,7 +278,9 @@ Saída: `{"cobranca": {"id", "agendamento", "servico", "valor_centavos", "pix_co
 |---|---|---|
 | `cliente` | texto | `[A-Za-z0-9-]{1,64}` |
 
-Saída: `{"cobrancas": [{"id", "agendamento", "servico", "valor_centavos", "situacao", "pix_copia_e_cola"}]}`, só as do cliente, da mais recente para a mais antiga, até 20. `situacao` é `pendente`, `paga` ou `cancelada`. `pix_copia_e_cola` só vem enquanto a cobrança está pendente; nas outras é `null`.
+Saída: `{"cobrancas": [{"id", "agendamento", "servico", "valor_centavos", "situacao", "pix_copia_e_cola", "inicio", "agendamento_situacao"}]}`, só as do cliente, da mais recente para a mais antiga, até 20. `situacao` é `pendente`, `paga` ou `cancelada`. `pix_copia_e_cola` só vem enquanto a cobrança está pendente; nas outras é `null`.
+
+`inicio` e `agendamento_situacao` são do agendamento da cobrança, lidos junto com ela (não ficam guardados na cobrança), e valem também para horários que já passaram ou foram cancelados, que `consultar_agendamentos` não mostra. É assim que se vê o caso de devolver dinheiro: `"situacao": "paga"` com `"agendamento_situacao": "cancelado"`.
 
 ### Pontos a rever com um provedor real
 

@@ -5,6 +5,7 @@ argumento, e tem um teto. Uma cobrança só vira "paga" pela notificação assin
 pagamento (a rota POST /pagamentos/notificacao): nenhuma ferramenta muda isso.
 """
 
+import dataclasses
 import hashlib
 import hmac
 import logging
@@ -133,15 +134,23 @@ class Cobrancas:
                 pix_copia_e_cola=self.pagamento.gerar_pix(id, servico.preco_centavos),
                 situacao=SituacaoDaCobranca.PENDENTE,
                 criada_em=agora,
+                inicio=marcado.inicio,
+                agendamento_situacao=marcado.situacao,
             )
 
         resultado = self.armazem.cobrar(cliente, agendamento, criar)
         if resultado is None:  # de outro cliente, cancelado ou inexistente: a mesma resposta
             raise ErroDaAgenda(SEM_COBRANCA)
-        return Resultado(*resultado)
+        cobranca, nova = resultado
+        return Resultado(self._no_fuso(cobranca), nova)
 
     def do_cliente(self, cliente: str) -> list[Cobranca]:
-        return self.armazem.cobrancas_do_cliente(cliente, COBRANCAS_POR_CONSULTA)
+        encontradas = self.armazem.cobrancas_do_cliente(cliente, COBRANCAS_POR_CONSULTA)
+        return [self._no_fuso(c) for c in encontradas]
+
+    def _no_fuso(self, cobranca: Cobranca) -> Cobranca:
+        """O início do agendamento no fuso do negócio, como nas ferramentas da agenda."""
+        return dataclasses.replace(cobranca, inicio=cobranca.inicio.astimezone(self.agenda.fuso))
 
     # --- Notificação do provedor --------------------------------------------------------
 

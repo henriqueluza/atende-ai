@@ -12,7 +12,12 @@ from pydantic import BaseModel, Field
 
 from mcp_server.agenda import Cobranca, SituacaoDaCobranca
 from mcp_server.cobranca import JA_PAGA, Cobrancas
-from mcp_server.ferramentas_agenda import Cliente, IdDoAgendamento, executar
+from mcp_server.ferramentas_agenda import (
+    FORMATO_DO_HORARIO,
+    Cliente,
+    IdDoAgendamento,
+    executar,
+)
 
 
 class CobrancaDoCliente(BaseModel):
@@ -22,6 +27,8 @@ class CobrancaDoCliente(BaseModel):
     valor_centavos: int = Field(description="Preço do serviço no catálogo quando foi gerada")
     situacao: str = Field(description="pendente, paga ou cancelada")
     pix_copia_e_cola: str | None = Field(description="Código Pix; só enquanto pendente")
+    inicio: str = Field(description="Início do agendamento, AAAA-MM-DDTHH:MM no fuso do negócio")
+    agendamento_situacao: str = Field(description="Situação do agendamento: marcado ou cancelado")
 
 
 class RespostaCobranca(BaseModel):
@@ -77,4 +84,6 @@ def _cobranca(cobranca: Cobranca) -> CobrancaDoCliente:
         valor_centavos=cobranca.valor_centavos,
         situacao=cobranca.situacao.value,
         pix_copia_e_cola=cobranca.pix_copia_e_cola if pendente else None,
+        inicio=cobranca.inicio.strftime(FORMATO_DO_HORARIO),
+        agendamento_situacao=cobranca.agendamento_situacao.value,
     )
