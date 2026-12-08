@@ -59,6 +59,7 @@ ANTHROPIC_API_KEY=sua-chave
 | `canal.py` | Interface `Canal`, o `CanalFalso`, o `CanalWhatsApp` e a leitura do que a Meta envia |
 | `atendimento.py` | O que fazer com cada mensagem: aviso de privacidade, histórico, transferência, apagar dados ([ADR 0010](../../docs/adr/0010-conversas-e-transferencia-para-humano.md)) |
 | `conversas.py`, `conversas_memoria.py`, `conversas_postgres.py` | O que é guardado de cada conversa e onde |
+| `arquivos.py` | Arquivos enviados pelo cliente: leitura do webhook, conferência do tipo e do tamanho, download seguro da Meta e nome saneado ([ADR 0012](../../docs/adr/0012-acoes-pela-conversa.md), item 8) |
 | `config.py` | Monta o atendimento a partir do `.env` |
 
 Dois caminhos diferentes, de propósito:
@@ -78,23 +79,44 @@ python -m agent.cli conversar
 
 É o mesmo fluxo, com o canal falso: o aviso de privacidade na primeira mensagem, o histórico, "atendente" para chamar uma pessoa e "apagar meus dados". As conversas ficam só na memória do comando.
 
+Para enviar um arquivo como se fosse o cliente: `/arquivo caminho/do/arquivo.pdf legenda opcional`. O tipo declarado sai da extensão, como o WhatsApp faz, e o conteúdo passa pelas mesmas conferências.
+
 ### O que acontece com cada mensagem
 
 1. Na primeira mensagem, o cliente recebe o aviso de privacidade e depois a resposta.
 2. "apagar meus dados" apaga a conversa inteira na hora, em qualquer situação.
 3. "atendente", "humano" ou "falar com alguém" transfere para a equipe. Dois "não encontrei" seguidos também.
 4. Com a equipe, o atendente virtual fica calado e as mensagens são guardadas. A equipe responde e devolve pelo aplicativo de desktop, na tela Conversas.
-5. O que não é texto recebe um pedido para escrever. Cumprimento e agradecimento têm resposta pronta.
+5. Documento ou imagem em PDF, JPG ou PNG fica guardado junto da conversa (veja abaixo). Áudio, vídeo, figurinha e o resto recebem um pedido para escrever. Cumprimento e agradecimento têm resposta pronta.
+
+### Arquivos enviados pelo cliente
+
+O atendente virtual **não lê** o arquivo: ele não vai ao modelo, não vai ao core-api, não entra no acervo e não aparece em log (nem o nome). Fica junto da conversa para a equipe baixar.
+
+- **Aceito:** o histórico ganha uma mensagem do cliente com o nome saneado e a legenda, o cliente recebe uma confirmação fixa e a conversa vai para a equipe (`aguardando_humano`).
+- **Recusado** (tipo, conteúdo que não bate com o tipo, tamanho, quantidade, falha no download): texto fixo dizendo o que é aceito, sem transferir.
+- Com a conversa na equipe, o arquivo é guardado e o virtual continua calado (inclusive na recusa). Entrega repetida do webhook não guarda duas vezes, e o limite por minuto vale para arquivo também.
+
+Como o download é feito (`arquivos.py`):
+
+1. O tipo declarado precisa ser `application/pdf`, `image/jpeg` ou `image/png`. Outro nem é baixado.
+2. `GET https://graph.facebook.com/<versão>/<id da mídia>?phone_number_id=...` com o token do WhatsApp devolve o endereço e o tamanho declarado. Acima de `ARQUIVO_MAXIMO_MB`, para aqui.
+3. O endereço só é usado se for `https`, sem usuário e senha, na porta 443 e no domínio `lookaside.fbsbx.com` (o que a documentação da Cloud API mostra). Qualquer outro, inclusive IP, é recusado sem pedido de rede, e o token nunca vai para outro domínio. Redirecionamento só é seguido se o destino passar na mesma conferência (até 3).
+4. O arquivo é lido em pedaços e cortado assim que passa do limite, mesmo que o tamanho declarado tenha mentido. Tudo tem 60 segundos no máximo.
+5. O tipo é conferido pelos primeiros bytes (assinatura de PDF, JPEG ou PNG) e precisa ser o declarado.
+
+Se a Meta passar a servir arquivos por outro domínio, o download falha fechado (o cliente recebe a recusa) até o domínio entrar em `DOMINIOS_DE_DOWNLOAD`.
 
 ### Rotas da equipe (porta 8002)
 
 | Rota | O que faz |
 |---|---|
 | `GET /conversas` | Lista, com as que aguardam uma pessoa primeiro. O telefone vem mascarado |
-| `GET /conversas/{id}` | A conversa inteira, com as fontes de cada resposta do atendente virtual |
+| `GET /conversas/{id}` | A conversa inteira, com as fontes de cada resposta do atendente virtual e `arquivos`: id, nome, tipo, tamanho e data de cada arquivo do cliente (sem o conteúdo) |
+| `GET /conversas/{id}/arquivos/{arquivo_id}` | O conteúdo do arquivo, sempre como anexo (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, sem cache). `404` se o arquivo não for daquela conversa |
 | `POST /conversas/{id}/mensagens` | A equipe responde (`{"texto": "..."}`). A conversa passa a `com_humano`. `502` se o WhatsApp recusar |
 | `POST /conversas/{id}/devolver` | Devolve ao atendente virtual |
-| `DELETE /conversas/{id}` | Apaga a conversa e as mensagens |
+| `DELETE /conversas/{id}` | Apaga a conversa, as mensagens e os arquivos |
 
 Estas rotas e `/perguntas` exigem `Authorization: Bearer <AGENT_TOKEN>` ([ADR 0011](../../docs/adr/0011-autenticacao-entre-os-servicos.md)); sem ele a resposta é `401`. Só `/health` é aberto. O token é um só para a equipe e não identifica a pessoa, então a porta 8002 continua presa em `127.0.0.1` e **não deve ser exposta**.
 
@@ -134,6 +156,8 @@ Precisa de uma conta no [Meta for Developers](https://developers.facebook.com/) 
 | `RETENCAO_DIAS` | `30` | Dias de guarda das conversas ([LGPD](../../docs/lgpd.md)) |
 | `TRANSFERIR_APOS` | `2` | "Não encontrei" seguidos até transferir para a equipe |
 | `LIMITE_POR_MINUTO` | `10` | Mensagens por minuto de um mesmo cliente; acima disso são ignoradas |
+| `ARQUIVO_MAXIMO_MB` | `10` | Tamanho máximo de cada arquivo do cliente (1 a 100) |
+| `ARQUIVOS_POR_CONVERSA` | `20` | Quantos arquivos uma conversa guarda (1 a 200); acima disso, recusa educada |
 
 Este caminho ainda não foi exercitado com uma conta real: os testes usam um servidor simulado no formato da Cloud API.
 
