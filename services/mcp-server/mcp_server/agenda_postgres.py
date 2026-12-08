@@ -83,6 +83,11 @@ RETURNING id::text, cliente, servico, inicio, fim, situacao
 """
 
 
+# Em milissegundos: quanto uma consulta pode durar e quanto pode esperar por uma trava. Passado
+# o limite, o pedido falha com a mensagem genérica, em vez de deixar o atendente esperando.
+_LIMITES = "-c statement_timeout=10000 -c lock_timeout=5000"
+
+
 class AgendaPostgres:
     def __init__(self, url: str) -> None:
         self._url = url
@@ -142,7 +147,8 @@ class AgendaPostgres:
     def _conexao(self) -> Iterator[psycopg.Connection]:
         """Abre uma transação. Qualquer outra falha do banco vira AgendaIndisponivel."""
         try:
-            with psycopg.connect(self._url, connect_timeout=5) as conexao:
+            # Limites de espera: uma marcação presa não segura a fila da agenda para sempre.
+            with psycopg.connect(self._url, connect_timeout=5, options=_LIMITES) as conexao:
                 yield conexao
         except psycopg.Error as erro:
             raise AgendaIndisponivel(type(erro).__name__) from erro

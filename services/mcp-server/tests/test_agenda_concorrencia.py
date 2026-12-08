@@ -114,3 +114,14 @@ def test_o_banco_recusa_sobreposicao_mesmo_sem_passar_pelas_regras(url_postgres_
             "VALUES (%s, 'outro', 'Escova', %s, %s, 'marcado', %s)",
             (uuid.uuid4(), inicio.replace(minute=30), fim.replace(minute=30), AGORA),
         )
+
+
+def test_a_espera_por_trava_e_por_consulta_tem_limite(url_postgres_limpo):
+    """Uma marcação presa não segura a fila: o pedido falha com a mensagem genérica."""
+    banco = AgendaPostgres(url_postgres_limpo)
+
+    with banco._conexao() as conexao:
+        trava = conexao.execute("SHOW lock_timeout").fetchone()[0]
+        consulta = conexao.execute("SHOW statement_timeout").fetchone()[0]
+
+    assert (trava, consulta) == ("5s", "10s")
