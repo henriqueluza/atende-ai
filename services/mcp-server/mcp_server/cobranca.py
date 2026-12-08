@@ -16,7 +16,7 @@ from typing import Annotated, Literal, Protocol
 
 import anyio
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 
 from mcp_server.agenda import (
@@ -156,7 +156,13 @@ class Cobrancas:
 
     async def notificacao(self, requisicao: Request) -> JSONResponse:
         """POST /pagamentos/notificacao: o único caminho para uma cobrança virar "paga"."""
-        corpo = await _ler_com_limite(requisicao)
+        try:
+            corpo = await _ler_com_limite(requisicao)
+        except ClientDisconnect:
+            # Quem mandou fechou a conexão no meio do corpo. Uma linha, sem nada do pedido; a
+            # resposta não chega a ninguém.
+            log.warning("Notificação de pagamento interrompida: conexão fechada no meio do corpo.")
+            return _RECUSADA()
         if corpo is None:
             log.warning("Notificação de pagamento recusada: corpo grande demais.")
             return _RECUSADA_GRANDE()
@@ -214,10 +220,14 @@ class Notificacao(BaseModel):
 
 
 async def _ler_com_limite(requisicao: Request) -> bytes | None:
-    """O corpo bruto, ou None se passar do limite. Para de ler assim que passa."""
+    """O corpo bruto, ou None se passar do limite. Para de ler assim que passa.
+
+    Levanta ClientDisconnect se a conexão fechar antes do fim do corpo.
+    """
     declarado = requisicao.headers.get("content-length")
     if declarado is not None and (
-        not declarado.isdigit() or int(declarado) > TAMANHO_MAXIMO_DA_NOTIFICACAO
+        not (declarado.isascii() and declarado.isdigit())
+        or int(declarado) > TAMANHO_MAXIMO_DA_NOTIFICACAO
     ):
         return None
     corpo = bytearray()

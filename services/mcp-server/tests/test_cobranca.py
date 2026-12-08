@@ -436,18 +436,196 @@ def test_corpo_grande_e_recusado_antes_de_ler_tudo(provedor_de_pagamento, penden
     assert _situacao(cobrancas) is SituacaoDaCobranca.PENDENTE
 
 
-def test_corpo_grande_sem_tamanho_declarado_para_de_ser_lido(servidor, pendente, cobrancas):
-    lidos = []
+# --- Direto pelo ASGI: o que o TestClient esconde (ele lê o corpo inteiro antes de chamar) ---
 
-    def em_pedacos():
-        for _ in range(100):
-            lidos.append(1024)
-            yield b"x" * 1024
 
-    resposta = servidor.post(ROTA_DA_NOTIFICACAO, content=em_pedacos())
+def _escopo(caminho: str, cabecalhos: list[tuple[bytes, bytes]], metodo: str = "POST") -> dict:
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": metodo,
+        "scheme": "http",
+        "path": caminho,
+        "raw_path": caminho.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"host", b"localhost"), *cabecalhos],
+        "client": ("127.0.0.1", 50000),
+        "server": ("localhost", 80),
+    }
 
-    assert resposta.status_code == 413
+
+async def _pelo_asgi(app, escopo: dict, recebidos) -> tuple[int | None, bytes]:
+    """Chama o app com um `receive` próprio. Devolve o status e o corpo que ele mandou."""
+    enviados: list[dict] = []
+    partes = iter(recebidos)
+
+    async def receive():
+        return next(partes)
+
+    async def send(mensagem):
+        enviados.append(mensagem)
+
+    await app(escopo, receive, send)
+    status = next((m["status"] for m in enviados if m["type"] == "http.response.start"), None)
+    corpo = b"".join(m.get("body", b"") for m in enviados if m["type"] == "http.response.body")
+    return status, corpo
+
+
+@pytest.fixture
+def app_com_cobrancas(agenda, cobrancas):
+    return criar_app(core_api=_sem_nucleo(), agenda=agenda, cobrancas=cobrancas)
+
+
+@pytest.mark.anyio
+async def test_conexao_fechada_no_meio_do_corpo_vira_uma_linha_de_aviso(
+    app_com_cobrancas, pendente, cobrancas, caplog
+):
+    escopo = _escopo(ROTA_DA_NOTIFICACAO, [(b"content-length", b"100")])
+    recebidos = [
+        {"type": "http.request", "body": b"abc", "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+
+    with caplog.at_level(logging.DEBUG):
+        status, _ = await _pelo_asgi(app_com_cobrancas, escopo, recebidos)
+
+    assert status == 400
+    avisos = [r for r in caplog.records if r.name == "mcp_server"]
+    assert [r.getMessage() for r in avisos] == [
+        "Notificação de pagamento interrompida: conexão fechada no meio do corpo."
+    ]
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert _situacao(cobrancas) is SituacaoDaCobranca.PENDENTE
+
+
+@pytest.mark.anyio
+async def test_corpo_sem_tamanho_declarado_para_de_ser_lido_assim_que_passa_do_limite(
+    app_com_cobrancas, pendente, cobrancas
+):
+    """Um remetente que nunca termina: a leitura para no primeiro pedaço que passa do limite."""
+    pedaco = 1024
+    lidos = 0
+
+    def sem_fim():
+        nonlocal lidos
+        while True:
+            lidos += 1
+            # Só para o teste não ficar preso se a leitura não parar: falha em vez de travar.
+            assert lidos <= 50, "continuou lendo depois de passar do limite"
+            yield {"type": "http.request", "body": b"x" * pedaco, "more_body": True}
+
+    escopo = _escopo(ROTA_DA_NOTIFICACAO, [])
+    status, corpo = await _pelo_asgi(app_com_cobrancas, escopo, sem_fim())
+
+    assert (status, json.loads(corpo)) == (413, {"detail": "Notificação recusada."})
+    assert lidos == TAMANHO_MAXIMO_DA_NOTIFICACAO // pedaco + 1
+    assert _situacao(cobrancas) is SituacaoDaCobranca.PENDENTE
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("declarado", [b"5000", b"-1", b"abc", "\u00b9\u00b2".encode("latin-1")])
+async def test_tamanho_declarado_grande_ou_invalido_nem_comeca_a_ler(
+    app_com_cobrancas, pendente, declarado
+):
+    def nada():
+        raise AssertionError("não devia ler o corpo")
+        yield
+
+    escopo = _escopo(ROTA_DA_NOTIFICACAO, [(b"content-length", declarado)])
+    status, _ = await _pelo_asgi(app_com_cobrancas, escopo, nada())
+
+    assert status == 413
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "caminho",
+    [
+        ROTA_DA_NOTIFICACAO + "/",
+        "/" + ROTA_DA_NOTIFICACAO,
+        ROTA_DA_NOTIFICACAO.upper(),
+        "/Pagamentos/Notificacao",
+        "/pagamentos//notificacao",
+        ROTA_DA_NOTIFICACAO + ";a=b",
+        "/../mcp",
+        "/mcp/.." + ROTA_DA_NOTIFICACAO,
+        ROTA_DA_NOTIFICACAO + "/../../mcp",
+    ],
+)
+async def test_variantes_do_caminho_isento_continuam_pedindo_o_token(
+    app_com_cobrancas, provedor_de_pagamento, pendente, cobrancas, caminho
+):
+    """Só o caminho exato dispensa o token, mesmo com a notificação assinada certinha."""
+    corpo = provedor_de_pagamento.corpo(pendente.id)
+    assinados = _cabecalhos_assinados(provedor_de_pagamento, corpo)
+    cabecalhos = [(k.lower().encode(), v.encode()) for k, v in assinados.items()]
+    escopo = _escopo(caminho, [*cabecalhos, (b"content-length", str(len(corpo)).encode())])
+
+    status, resposta = await _pelo_asgi(
+        app_com_cobrancas, escopo, [{"type": "http.request", "body": corpo}]
+    )
+
+    assert (status, json.loads(resposta)) == (401, {"detail": "Token ausente ou inválido."})
+    assert _situacao(cobrancas) is SituacaoDaCobranca.PENDENTE
+
+
+@pytest.mark.anyio
+async def test_carimbo_com_digitos_que_nao_sao_ascii_e_recusado_pela_rota(
+    app_com_cobrancas, provedor_de_pagamento, pendente, cobrancas
+):
+    corpo = provedor_de_pagamento.corpo(pendente.id)
+    carimbo = "\u00b9\u00b2\u00b3"  # ¹²³: isdigit() diz que sim
+    assinatura = assinar(provedor_de_pagamento.segredo, carimbo, corpo)
+    escopo = _escopo(
+        ROTA_DA_NOTIFICACAO,
+        [
+            (CABECALHO_CARIMBO.lower().encode(), carimbo.encode("latin-1")),
+            (CABECALHO_ASSINATURA.lower().encode(), assinatura.encode()),
+        ],
+    )
+
+    status, _ = await _pelo_asgi(
+        app_com_cobrancas, escopo, [{"type": "http.request", "body": corpo}]
+    )
+
+    assert status == 401
+    assert _situacao(cobrancas) is SituacaoDaCobranca.PENDENTE
+
+
+@pytest.mark.parametrize(
+    ("carimbo", "vale"),
+    [
+        ("{agora}", True),
+        ("00{agora}", True),  # 12 dígitos: o limite
+        ("000{agora}", False),  # 13 dígitos, mesmo valendo o mesmo instante
+        ("\u00b9\u00b2\u00b3", False),
+        ("\u0661\u0662\u0663", False),  # dígitos arábicos
+        ("+{agora}", False),
+        (" {agora}", False),
+        ("", False),
+    ],
+)
+def test_formato_do_carimbo(cobrancas, provedor_de_pagamento, carimbo, vale):
+    carimbo = carimbo.format(agora=int(provedor_de_pagamento.agora))
+    corpo = b"{}"
+    assinatura = assinar(provedor_de_pagamento.segredo, carimbo, corpo)
+
+    assert cobrancas.assinatura_confere(carimbo, assinatura, corpo) is vale
+
+
+def test_cobranca_cancelada_vira_paga_pela_notificacao(
+    provedor_de_pagamento, agenda, pendente, cobrancas
+):
+    """O dinheiro entrou depois do cancelamento: fica registrado, para a equipe devolver."""
+    agenda.cancelar(CLIENTE_A, pendente.agendamento)
+    assert _situacao(cobrancas) is SituacaoDaCobranca.CANCELADA
+
+    resposta = provedor_de_pagamento.enviar(provedor_de_pagamento.corpo(pendente.id))
+
+    assert (resposta.status_code, resposta.json()) == (200, {"status": "ok"})
+    assert _situacao(cobrancas) is SituacaoDaCobranca.PAGA
 
 
 @pytest.mark.parametrize(
@@ -525,7 +703,7 @@ def test_o_segredo_nunca_aparece_no_log(
     assert segredo_do_pagamento not in caplog.text
 
 
-@pytest.mark.parametrize("metodo", ["GET", "PUT", "DELETE"])
+@pytest.mark.parametrize("metodo", ["GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"])
 def test_a_rota_so_aceita_post(servidor, metodo):
     assert servidor.request(metodo, ROTA_DA_NOTIFICACAO).status_code == 405
 
