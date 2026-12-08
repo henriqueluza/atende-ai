@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { ErroDoServidor, type Origem, type Servidor } from './api';
+import type { EstadoDosSalvamentos, Salvamentos } from './api/salvamentos';
 
 export interface Rota {
   tela: 'conversas' | 'documentos' | 'documento' | 'pesquisa' | 'atendente' | 'qualidade' | 'configuracoes';
@@ -39,7 +40,10 @@ interface App {
   origem: Origem;
   podeUsarServidor: boolean;
   trocarOrigem(origem: Origem): void;
-  avisar(mensagem: string): void;
+  /** Aviso no canto da janela, em qualquer tela. Some sozinho depois de `duracao` ms. */
+  avisar(mensagem: string, duracao?: number): void;
+  /** Arquivos do cliente sendo salvos: vivem aqui para sobreviver a trocar de conversa ou de tela. */
+  salvamentos: Salvamentos;
   pedirEnvio(arquivos?: File[]): void;
   /** Muda a cada alteração no acervo, para as listas recarregarem. */
   revisao: number;
@@ -54,6 +58,12 @@ export function useApp(): App {
   const app = useContext(ContextoDoApp);
   if (!app) throw new Error('useApp fora do provedor');
   return app;
+}
+
+/** O estado dos salvamentos, atualizado a cada mudança. */
+export function useSalvamentos(): EstadoDosSalvamentos {
+  const { salvamentos } = useApp();
+  return useSyncExternalStore(salvamentos.assinar, salvamentos.estado);
 }
 
 export type Consulta<T> =

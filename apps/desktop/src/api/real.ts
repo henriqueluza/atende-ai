@@ -2,6 +2,7 @@
 import { ehTexto, formatoDe } from './formatos';
 import {
   ErroDoServidor,
+  type ArquivoDaConversa,
   type AutorDaMensagem,
   type Avaliacao,
   type Conversa,
@@ -16,6 +17,7 @@ import {
   type Saude,
   type Servidor,
   type Situacao,
+  type TipoDeArquivo,
   type TipoDeErro,
   type Visibilidade,
 } from './tipos';
@@ -27,6 +29,8 @@ export interface Ponte {
   chamar(metodo: string, argumento?: unknown): Promise<Envelope<unknown>>;
   enderecos(): Promise<Envelope<Enderecos>>;
   salvarEnderecos(novos: Enderecos): Promise<Envelope<Enderecos>>;
+  /** Só os dois ids atravessam; o processo principal baixa, pergunta onde salvar e grava. */
+  salvarArquivo(conversa: string, arquivo: string): Promise<Envelope<unknown>>;
 }
 
 export function abrir<T>(envelope: Envelope<T>): T {
@@ -97,12 +101,29 @@ export function lerResumoDaConversa(bruto: unknown): ResumoDaConversa | null {
   };
 }
 
+const TIPOS_DE_ARQUIVO: TipoDeArquivo[] = ['application/pdf', 'image/jpeg', 'image/png'];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function lerArquivo(bruto: unknown): ArquivoDaConversa | null {
+  const a = objeto(bruto);
+  if (!a || typeof a.id !== 'string' || !UUID.test(a.id)) return null;
+  if (typeof a.nome !== 'string' || !a.nome || typeof a.criado_em !== 'string') return null;
+  if (!TIPOS_DE_ARQUIVO.includes(a.tipo as TipoDeArquivo)) return null;
+  if (typeof a.tamanho !== 'number' || !Number.isFinite(a.tamanho) || a.tamanho < 0) return null;
+  return { id: a.id, nome: a.nome, tipo: a.tipo as TipoDeArquivo, tamanho: a.tamanho, criadoEm: a.criado_em };
+}
+
 export function lerConversa(bruto: unknown): Conversa | null {
   const c = objeto(bruto);
   const resumo = lerResumoDaConversa({ ...c, mensagens: 0 });
   if (!c || !resumo || !Array.isArray(c.mensagens)) return null;
   const { mensagens: _contagem, ultimaMensagem: _ultima, ...base } = resumo;
-  return { ...base, mensagens: c.mensagens.flatMap((m) => lerMensagem(m) ?? []) };
+  return {
+    ...base,
+    mensagens: c.mensagens.flatMap((m) => lerMensagem(m) ?? []),
+    // Servidor de versão anterior não manda o campo: é o mesmo que nenhum arquivo.
+    arquivos: Array.isArray(c.arquivos) ? c.arquivos.flatMap((a) => lerArquivo(a) ?? []) : [],
+  };
 }
 
 const foraDoContrato = () => new ErroDoServidor('erro', 'O servidor respondeu fora do contrato.');
@@ -197,6 +218,17 @@ export function criarServidorReal(ponte: Ponte): Servidor {
 
     async excluirConversa(id) {
       await chamar('excluirConversa', id);
+    },
+
+    async salvarArquivo(conversa, arquivo) {
+      // O processo principal confere de novo; aqui só evita um pedido que já se sabe inválido.
+      if (!UUID.test(conversa) || !UUID.test(arquivo)) {
+        throw new ErroDoServidor('invalido', 'Identificador de arquivo inválido.');
+      }
+      const dados = objeto(abrir(await ponte.salvarArquivo(conversa, arquivo)));
+      if (dados?.salvo === true && typeof dados.nome === 'string') return { situacao: 'salvo', nome: dados.nome };
+      if (dados?.salvo === false) return { situacao: 'cancelado' };
+      throw foraDoContrato();
     },
 
     async avaliacao() {

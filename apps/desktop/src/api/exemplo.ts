@@ -5,6 +5,7 @@
 import { ehTexto, formatoDe } from './formatos';
 import {
   ErroDoServidor,
+  type ArquivoDaConversa,
   type Avaliacao,
   type Conversa,
   type MensagemDaConversa,
@@ -103,7 +104,14 @@ const FONTE_SINAL = {
 /** Conversas fictícias do salão. Os horários são relativos ao "agora" do servidor, para a janela de 24h fazer sentido. */
 function conversasIniciais(agora: number): Conversa[] {
   type Linha = [MensagemDaConversa['autor'], string, number, MensagemDaConversa['fontes']?];
-  const montar = (numero: number, telefone: string, situacao: Conversa['situacao'], linhas: Linha[]): Conversa => {
+  type Anexo = [nome: string, tipo: ArquivoDaConversa['tipo'], tamanho: number, atras: number];
+  const montar = (
+    numero: number,
+    telefone: string,
+    situacao: Conversa['situacao'],
+    linhas: Linha[],
+    anexos: Anexo[] = [],
+  ): Conversa => {
     const mensagens = linhas.map(([autor, texto, atras, fontes]) => ({
       autor,
       texto,
@@ -117,6 +125,13 @@ function conversasIniciais(agora: number): Conversa[] {
       criadaEm: mensagens[0].criadaEm,
       atualizadaEm: mensagens.at(-1)!.criadaEm,
       mensagens,
+      arquivos: anexos.map(([nome, tipo, tamanho, atras], i) => ({
+        id: `00000000-0000-4000-a${String(numero).padStart(3, '0')}-${String(i + 1).padStart(12, '0')}`,
+        nome,
+        tipo,
+        tamanho,
+        criadoEm: new Date(agora - atras).toISOString(),
+      })),
     };
   };
   const min = 60_000;
@@ -127,7 +142,13 @@ function conversasIniciais(agora: number): Conversa[] {
       ['agente', 'Boa tarde! Não consigo mexer na agenda por aqui. Posso passar para a equipe? Enquanto isso, a coloração começa em R$ 160 e o valor final depende do comprimento.', 37 * min, [FONTE_PRECOS]],
       ['cliente', 'Pode sim. E se eu remarcar, perco o sinal que já paguei?', 36 * min],
       ['sistema', AVISO_DE_TRANSFERENCIA, 36 * min],
+      // Como o serviço do atendente registra um arquivo recebido: o nome saneado e a legenda.
+      ['cliente', '(enviou um arquivo: comprovante-do-sinal.pdf) Este é o comprovante do Pix do sinal.', 12 * min],
+      ['cliente', '(enviou um arquivo: referencia-da-cor.jpg) E a cor que eu quero.', 11 * min],
       ['cliente', 'Alguém me responde?\nMinha coloração é às 10h de sábado.', 9 * min],
+    ], [
+      ['comprovante-do-sinal.pdf', 'application/pdf', 186_412, 12 * min],
+      ['referencia-da-cor.jpg', 'image/jpeg', 1_482_115, 11 * min],
     ]),
     montar(2, '•••••••••0377', 'aguardando_humano', [
       ['sistema', AVISO_DE_PRIVACIDADE, 3 * HORA],
@@ -425,7 +446,11 @@ export function criarServidorDeExemplo(espera = 380, agora: () => number = Date.
     async detalharConversa(id) {
       await pausa();
       const c = conversa(id);
-      return { ...c, mensagens: c.mensagens.map((m) => ({ ...m, fontes: [...m.fontes] })) };
+      return {
+        ...c,
+        mensagens: c.mensagens.map((m) => ({ ...m, fontes: [...m.fontes] })),
+        arquivos: c.arquivos.map((a) => ({ ...a })),
+      };
     },
 
     async enviarMensagem(id, texto) {
@@ -459,6 +484,15 @@ export function criarServidorDeExemplo(espera = 380, agora: () => number = Date.
       await pausa();
       conversa(id);
       conversas = conversas.filter((c) => c.id !== id);
+    },
+
+    async salvarArquivo(id, arquivo) {
+      await pausa();
+      if (!conversa(id).arquivos.some((a) => a.id === arquivo)) {
+        throw new ErroDoServidor('recusado', 'Este arquivo não está mais no servidor. A conversa ou o arquivo pode ter sido apagado.');
+      }
+      // Não há conteúdo de verdade para gravar: a tela diz que é um arquivo de exemplo.
+      return { situacao: 'exemplo' };
     },
 
     async avaliacao() {

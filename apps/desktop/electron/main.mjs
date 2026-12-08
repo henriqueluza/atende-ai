@@ -1,11 +1,12 @@
 // Processo principal: cria a janela e é o único ponto que fala com a rede.
 // A tela roda isolada (sandbox, sem Node) e só alcança o que o preload expõe.
 
-import { app, BrowserWindow, ipcMain, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { salvarArquivoDaConversa } from './arquivos.mjs';
 import {
   criarBackend,
   ENDERECOS_PADRAO,
@@ -122,7 +123,7 @@ function registrarIpc(estado) {
   const proteger = (tratador) => async (evento, ...argumentos) => {
     if (!vemDaNossaTela(evento)) return falha(new ErroBackend('invalido', 'Origem não autorizada.'));
     try {
-      return { ok: true, dados: await tratador(...argumentos) };
+      return { ok: true, dados: await tratador(evento, ...argumentos) };
     } catch (erro) {
       return falha(erro);
     }
@@ -130,7 +131,7 @@ function registrarIpc(estado) {
 
   ipcMain.handle(
     'atende:chamar',
-    proteger((metodo, argumento) => {
+    proteger((_evento, metodo, argumento) => {
       if (typeof metodo !== 'string' || !METODOS.has(metodo)) {
         throw new ErroBackend('invalido', 'Operação desconhecida.');
       }
@@ -140,10 +141,35 @@ function registrarIpc(estado) {
   ipcMain.handle('atende:enderecos', proteger(() => estado.enderecos));
   ipcMain.handle(
     'atende:salvar-enderecos',
-    proteger(async (novos) => {
+    proteger(async (_evento, novos) => {
       estado.enderecos = await salvarEnderecos(novos);
       estado.backend = criarBackend(estado.enderecos, undefined, estado.tokens);
       return estado.enderecos;
+    }),
+  );
+  // Arquivo do cliente: a tela manda só os dois ids. O download, o diálogo e a gravação ficam aqui;
+  // nem o token, nem o endereço, nem os bytes voltam para a tela.
+  let salvando = false;
+  ipcMain.handle(
+    'atende:salvar-arquivo',
+    proteger(async (evento, conversa, arquivo) => {
+      if (salvando) throw new ErroBackend('recusado', 'Espere terminar de salvar o outro arquivo.');
+      salvando = true;
+      try {
+        return await salvarArquivoDaConversa(conversa, arquivo, {
+          baixar: (pedido) => estado.backend.baixarArquivo(pedido),
+          telefone: async (id) => (await estado.backend.detalharConversa(id))?.telefone,
+          pasta: app.getPath('downloads'),
+          escolherCaminho: async (opcoes) => {
+            const janela = BrowserWindow.fromWebContents(evento.sender);
+            const escolha = janela ? await dialog.showSaveDialog(janela, opcoes) : await dialog.showSaveDialog(opcoes);
+            return escolha.canceled ? null : (escolha.filePath ?? null);
+          },
+          // A gravação (temporário 0600 e troca de lugar) é a de arquivos.mjs.
+        });
+      } finally {
+        salvando = false;
+      }
     }),
   );
 }

@@ -116,9 +116,28 @@ export interface ResumoDaConversa {
   ultimaMensagem: { autor: AutorDaMensagem; texto: string; criadaEm: string } | null;
 }
 
+/** Os únicos tipos de arquivo que o cliente pode mandar (a mesma lista do serviço do atendente). */
+export type TipoDeArquivo = 'application/pdf' | 'image/jpeg' | 'image/png';
+
+/** Um arquivo que o cliente mandou pelo WhatsApp. O conteúdo não vem aqui: só sai ao salvar. */
+export interface ArquivoDaConversa {
+  id: string;
+  /** Nome saneado pelo servidor. Texto de terceiros: mostrado como texto puro. */
+  nome: string;
+  tipo: TipoDeArquivo;
+  /** Em bytes. */
+  tamanho: number;
+  criadoEm: string;
+}
+
+/** salvo: gravado onde a pessoa escolheu. cancelado: fechou o diálogo. exemplo: nada a gravar. */
+export type ResultadoDoSalvar = { situacao: 'salvo'; nome: string } | { situacao: 'cancelado' } | { situacao: 'exemplo' };
+
 export interface Conversa extends Omit<ResumoDaConversa, 'mensagens' | 'ultimaMensagem'> {
   /** Em ordem cronológica. */
   mensagens: MensagemDaConversa[];
+  /** Vazia quando não há arquivo ou quando o servidor é de uma versão que não manda o campo. */
+  arquivos: ArquivoDaConversa[];
 }
 
 export interface Saude {
@@ -162,6 +181,8 @@ export interface Servidor {
   devolverConversa(id: string): Promise<ResumoDaConversa>;
   /** Apaga a conversa e todas as mensagens. Irreversível. */
   excluirConversa(id: string): Promise<void>;
+  /** Pergunta onde salvar e grava o arquivo do cliente. O conteúdo nunca chega à tela. */
+  salvarArquivo(conversa: string, arquivo: string): Promise<ResultadoDoSalvar>;
   avaliacao(): Promise<Avaliacao>;
   /** Repete o último conjunto de perguntas contra o acervo de agora. */
   rodarAvaliacao(): Promise<void>;
