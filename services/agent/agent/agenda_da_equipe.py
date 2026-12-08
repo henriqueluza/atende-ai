@@ -21,6 +21,9 @@ LIMITE_DA_EQUIPE = 10
 
 _HORA = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
 SITUACOES_DO_AGENDAMENTO = {"marcado", "cancelado"}
+# Itens por lista. Acima disso a resposta está fora do contrato (503), em vez de uma tela
+# enorme. O teto de valor é o do aplicativo (VALOR_MAXIMO, em agent.acoes).
+MAXIMO_DE_ITENS = 50
 
 
 class AgendaIndisponivel(Exception):
@@ -81,7 +84,7 @@ def _texto(valor: object, tamanho: int = 120) -> str:
 
 def _agendamentos(consulta: dict) -> list[dict]:
     lista = consulta.get("agendamentos")
-    if not isinstance(lista, list):
+    if not isinstance(lista, list) or len(lista) > MAXIMO_DE_ITENS:
         raise _ForaDoContrato
     saida = []
     for item in lista:
@@ -104,7 +107,10 @@ def _agendamentos(consulta: dict) -> list[dict]:
 
 def _cobrancas(consulta: dict) -> list[dict]:
     lista = consulta.get("cobrancas")
-    if not isinstance(lista, list) or not all(cobranca_no_contrato(c) for c in lista):
+    if not isinstance(lista, list) or len(lista) > MAXIMO_DE_ITENS:
+        raise _ForaDoContrato
+    # cobranca_no_contrato também recusa valor acima de VALOR_MAXIMO.
+    if not all(cobranca_no_contrato(c) for c in lista):
         raise _ForaDoContrato
     # Só os campos do contrato da rota: o código de pagamento fica de fora.
     campos = ("id", "agendamento", "servico", "valor_centavos", "situacao")

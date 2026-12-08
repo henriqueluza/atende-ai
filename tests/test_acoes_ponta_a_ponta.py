@@ -229,3 +229,20 @@ def test_agenda_real_pergunta_qual_marca_lista_recusa_e_cancela(salao_real):
         and "concluída (agendamento " in texto
         for texto in registros
     )
+
+
+# --- Dúvida sobre pagamento com as ferramentas de cobrança montadas (#65) ---
+
+
+@pytest.mark.parametrize("frase", ["Quais as formas de pagamento?", "Vocês aceitam pix?"])
+def test_duvida_sobre_pagamento_responde_pela_faq_e_nao_gera_cobranca(salao, frase):
+    salao.cliente("Oi")
+    [conversa] = salao.equipe.get("/conversas").json()["conversas"]
+    salao.agenda.marcar(conversa["id"], "Corte masculino", "2026-11-28T14:00")
+
+    [resposta] = salao.cliente(frase)
+
+    assert "Aceitamos Pix, dinheiro e cartão" in resposta
+    assert salao.agenda.acoes() == []
+    salao.cliente("sim")  # sem pendência, "sim" não executa nada
+    assert salao.agenda.acoes() == []

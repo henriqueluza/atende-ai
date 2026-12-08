@@ -108,6 +108,34 @@ def test_pendencia_e_uma_por_conversa_e_sai_uma_vez_so(conversas):
     assert conversas.tomar_pendencia(conversa.id) is None
 
 
+def test_pendencia_guarda_o_valor_mostrado_na_pergunta(conversas):
+    from agent.conversas import Pendencia
+
+    conversa, _ = conversas.abrir("5511999990001", AGORA)
+    cobranca = Pendencia("gerar_cobranca", {"agendamento": "a-1"}, AGORA, 4500)
+    conversas.guardar_pendencia(conversa.id, cobranca)
+
+    assert conversas.tomar_pendencia(conversa.id) == cobranca
+
+
+def test_pendencias_de_instalacao_antiga_ganham_a_coluna_do_valor(url_postgres_limpo):
+    import psycopg
+    from agent.conversas import Pendencia
+    from agent.conversas_postgres import ConversasPostgres
+
+    antigas = ConversasPostgres(url_postgres_limpo)
+    antigas.preparar()
+    with psycopg.connect(url_postgres_limpo) as conexao:  # a tabela como o #53 criou
+        conexao.execute("ALTER TABLE pendencias DROP COLUMN valor_centavos")
+    conversas = ConversasPostgres(url_postgres_limpo)
+    conversas.preparar()
+    conversa, _ = conversas.abrir("5511999990001", AGORA)
+    cobranca = Pendencia("gerar_cobranca", {"agendamento": "a-1"}, AGORA, 4500)
+    conversas.guardar_pendencia(conversa.id, cobranca)
+
+    assert conversas.tomar_pendencia(conversa.id) == cobranca
+
+
 def test_pendencia_some_com_a_conversa_e_nao_existe_sem_ela(conversas):
     from agent.conversas import Pendencia
 

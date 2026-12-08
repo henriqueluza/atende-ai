@@ -300,6 +300,77 @@ async def test_cobrancas_fora_do_contrato_e_503(conversas):
     assert (resposta.status_code, resposta.json()) == (503, INDISPONIVEL)
 
 
+def _cobranca(numero: int, valor: int = 5000) -> dict:
+    return {
+        "id": f"c{numero}",
+        "agendamento": f"a{numero}",
+        "servico": "Escova",
+        "valor_centavos": valor,
+        "situacao": "pendente",
+        "pix_copia_e_cola": None,
+    }
+
+
+def _agendamento(numero: int) -> dict:
+    return {
+        "id": f"a{numero}",
+        "servico": "Escova",
+        "inicio": "2026-11-28T09:00",
+        "fim": "2026-11-28T09:45",
+        "situacao": "marcado",
+    }
+
+
+def _com_respostas(conversas, agendamentos: list, cobrancas: list) -> Cenario:
+    cenario = Cenario(conversas, ferramentas=())
+
+    @cenario.servidor.tool()
+    async def consultar_agendamentos(cliente: str) -> dict:
+        return {"agendamentos": agendamentos}
+
+    @cenario.servidor.tool()
+    async def consultar_cobrancas(cliente: str) -> dict:
+        return {"cobrancas": cobrancas}
+
+    return cenario
+
+
+async def test_no_limite_de_itens_e_de_valor_a_agenda_sai_inteira(conversas):
+    limite = agenda_da_equipe.MAXIMO_DE_ITENS
+    cenario = _com_respostas(
+        conversas,
+        [_agendamento(n) for n in range(limite)],
+        [_cobranca(n, 100_000_000) for n in range(limite)],
+    )
+    await cenario.cliente("Oi")
+
+    resposta = _equipe(cenario.atendimento).get(f"/conversas/{cenario.conversa.id}/agenda")
+
+    assert resposta.status_code == 200
+    corpo = resposta.json()
+    assert len(corpo["agendamentos"]) == len(corpo["cobrancas"]) == limite
+    assert {c["valor_centavos"] for c in corpo["cobrancas"]} == {100_000_000}
+
+
+@pytest.mark.parametrize(
+    ("agendamentos", "cobrancas"),
+    [
+        ([_agendamento(n) for n in range(51)], []),
+        ([], [_cobranca(n) for n in range(51)]),
+        ([], [_cobranca(1, 100_000_001)]),
+        ([], [_cobranca(1, 10**40)]),
+    ],
+    ids=["agendamentos-demais", "cobrancas-demais", "acima-de-1-milhao", "valor-enorme"],
+)
+async def test_itens_ou_valor_acima_do_teto_e_503(conversas, agendamentos, cobrancas):
+    cenario = _com_respostas(conversas, agendamentos, cobrancas)
+    await cenario.cliente("Oi")
+
+    resposta = _equipe(cenario.atendimento).get(f"/conversas/{cenario.conversa.id}/agenda")
+
+    assert (resposta.status_code, resposta.json()) == (503, INDISPONIVEL)
+
+
 async def test_recusa_do_servidor_e_503_sem_a_frase(conversas, caplog):
     caplog.set_level(logging.INFO)
     cenario = Cenario(conversas, ferramentas=())

@@ -6,15 +6,22 @@ cliente, decidido em código. O `cliente` nunca vem do modelo: é sempre o id da
 """
 
 import re
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
 from anyio import to_thread
 
-from agent.atendente import LEITURA_DA_ACAO, ErroDeBusca, ErroDeFerramenta, Ferramentas
+from agent.atendente import (
+    LEITURA_DA_ACAO,
+    ErroDeBusca,
+    ErroDeFerramenta,
+    Ferramentas,
+    ResultadoDesconhecido,
+)
 from agent.conversas import Pendencia
-from agent.llm import LLM, Chamar, Fala, Ferramenta, Fonte, Passo, normalizar
+from agent.llm import LLM, Chamar, Fala, Ferramenta, Fonte, Passo
 
 # Chamadas de ferramenta por mensagem do cliente (ADR 0012, item 7).
 LIMITE_DE_CHAMADAS = 4
@@ -31,7 +38,13 @@ NAO_COBRADO = "Esse serviço não é cobrado: não há pagamento a fazer."
 COBRANCA_GERADA = "Pronto! A cobrança foi gerada. A equipe envia o código de pagamento por aqui."
 # O que fica no histórico no lugar do código Pix: ele vai ao cliente, mas não é guardado.
 CODIGO_NAO_GUARDADO = "[código Pix enviado ao cliente; não fica guardado]"
+SEM_PRECO = (
+    "Não consegui conferir o preço desse serviço no catálogo. "
+    'Para pagar, fale com a equipe: escreva "atendente".'
+)
 SITUACOES_DA_COBRANCA = {"pendente", "paga", "cancelada"}
+# O mesmo teto do aplicativo: R$ 1 milhão. Acima disso, o valor está fora do contrato.
+VALOR_MAXIMO = 100_000_000
 
 
 class ArgumentoInvalido(Exception):
@@ -110,10 +123,19 @@ def _reais(centavos: int) -> str:
 
 
 def _valor(valor: object) -> int | None:
-    """Centavos vindos do servidor: inteiro de verdade e não negativo, ou nada."""
-    if isinstance(valor, int) and not isinstance(valor, bool) and valor >= 0:
+    """Centavos vindos do servidor: inteiro de verdade, de 0 a VALOR_MAXIMO, ou nada."""
+    if isinstance(valor, int) and not isinstance(valor, bool) and 0 <= valor <= VALOR_MAXIMO:
         return valor
     return None
+
+
+def nome_no_catalogo(texto: str) -> str:
+    """O nome como o servidor MCP compara (mcp_server/catalogo.py): sem acento, sem diferença
+    de maiúsculas e de espaços repetidos. A pontuação fica: "Corte + Barba" não é "Corte Barba".
+    """
+    sem_acento = unicodedata.normalize("NFKD", texto)
+    sem_acento = "".join(letra for letra in sem_acento if not unicodedata.combining(letra))
+    return " ".join(sem_acento.casefold().split())
 
 
 def _cobranca_de(resultado: dict) -> dict:
@@ -124,7 +146,8 @@ def _cobranca_de(resultado: dict) -> dict:
 def _pix(resultado: dict) -> str | None:
     """O código de pagamento da resposta de gerar_cobranca, quando há um."""
     pix = _cobranca_de(resultado).get("pix_copia_e_cola")
-    return _curto(pix, 512) if isinstance(pix, str) and pix.strip() else None
+    limpo = _curto(pix, 512).strip() if isinstance(pix, str) else ""
+    return limpo or None
 
 
 def _sucesso_cobranca(argumentos: dict, resultado: dict) -> str:
@@ -291,13 +314,13 @@ async def conduzir(
         definicao = REGISTRO[decisao.ferramenta]
         if definicao.acao:
             try:
-                descricao, argumentos = await _descrever(
+                descricao, argumentos, valor = await _descrever(
                     decisao.ferramenta, argumentos, ferramentas, conversa_id, nomes, visto
                 )
             except (Recusada, ErroDeFerramenta) as erro:
                 passos.append(Passo(decisao, erro=str(erro)))
                 continue
-            pendencia = Pendencia(decisao.ferramenta, argumentos, agora)
+            pendencia = Pendencia(decisao.ferramenta, argumentos, agora, valor)
             return Pedida(pendencia, definicao.confirmar(descricao))
         enviados = com_cliente(decisao.ferramenta, argumentos, conversa_id)
         try:
@@ -309,15 +332,61 @@ async def conduzir(
         passos.append(Passo(decisao, resultado=_para_o_modelo(decisao.ferramenta, resultado)))
 
 
+# O que cada consulta devolve ao modelo: só estes campos (nega por padrão). O código de
+# pagamento e qualquer campo que o servidor passe a mandar (link, QR code) ficam de fora.
+_SERVICO_AO_MODELO = ("nome", "duracao_minutos", "preco_centavos")
+_AO_MODELO: dict[str, dict[str, tuple[str, ...] | None]] = {
+    "consultar_servicos": {"servicos": _SERVICO_AO_MODELO},
+    "consultar_horarios": {"servico": _SERVICO_AO_MODELO, "dia": None, "horarios": None},
+    "consultar_agendamentos": {"agendamentos": ("id", "servico", "inicio", "fim", "situacao")},
+    "consultar_cobrancas": {
+        "cobrancas": (
+            "id",
+            "agendamento",
+            "servico",
+            "valor_centavos",
+            "situacao",
+            "inicio",
+            "agendamento_situacao",
+        )
+    },
+}
+ITENS_AO_MODELO = 50
+TEXTO_AO_MODELO = 120
+
+
+def _simples(valor: object) -> object:
+    """Texto curto, número inteiro ou nada; o resto não vai ao modelo."""
+    if isinstance(valor, str):
+        return _curto(valor, TEXTO_AO_MODELO)
+    if valor is None or (isinstance(valor, int) and not isinstance(valor, bool)):
+        return valor
+    return None
+
+
+def _so_os_campos(item: object, campos: tuple[str, ...]) -> dict:
+    if not isinstance(item, dict):
+        return {}
+    return {campo: _simples(item[campo]) for campo in campos if campo in item}
+
+
 def _para_o_modelo(nome: str, resultado: dict) -> dict:
-    """O código de pagamento não vai ao modelo: para mandá-lo de novo, gerar_cobranca."""
-    if nome != "consultar_cobrancas":
-        return resultado
-    sem_codigo = [
-        {chave: valor for chave, valor in cobranca.items() if chave != "pix_copia_e_cola"}
-        for cobranca in resultado["cobrancas"]
-    ]
-    return {**resultado, "cobrancas": sem_codigo}
+    """Só os campos da lista de cada consulta, com textos e listas limitados."""
+    saida: dict = {}
+    for chave, campos in _AO_MODELO.get(nome, {}).items():
+        if chave not in resultado:
+            continue
+        valor = resultado[chave]
+        if isinstance(valor, list):
+            itens = valor[:ITENS_AO_MODELO]
+            saida[chave] = [
+                _so_os_campos(item, campos) if campos else _simples(item) for item in itens
+            ]
+        elif campos:
+            saida[chave] = _so_os_campos(valor, campos)
+        else:
+            saida[chave] = _simples(valor)
+    return saida
 
 
 def _anotar(nome: str, argumentos: dict, resultado: dict, visto: _Visto) -> None:
@@ -381,8 +450,9 @@ async def _descrever(
     conversa_id: str,
     nomes: set[str],
     visto: _Visto,
-) -> tuple[str, dict[str, str]]:
-    """Confere a ação na agenda: como ela aparece na pergunta e os argumentos da pendência.
+) -> tuple[str, dict[str, str], int | None]:
+    """Confere a ação na agenda: como ela aparece na pergunta, os argumentos da pendência e,
+    na cobrança, o valor mostrado (guardado com a pendência para conferir a resposta).
 
     O que a agenda ainda não mostrou nesta mensagem o código consulta, uma vez por pendência e
     fora do limite de chamadas do modelo. O nome do serviço, o dia, a hora e o valor vêm do
@@ -408,7 +478,7 @@ async def _descrever(
             argumentos = {**argumentos, "servico": _servico(nome_servico)}
         except ArgumentoInvalido:
             pass  # nome do servidor fora do formato: fica o que o modelo mandou
-        return f"{_curto(nome_servico) or servico} em {_quando(inicio)}", argumentos
+        return f"{_curto(nome_servico) or servico} em {_quando(inicio)}", argumentos, None
     agendamento = argumentos["agendamento"]
     if agendamento not in visto.agendamentos:
         consulta = await ferramentas.chamar("consultar_agendamentos", {"cliente": conversa_id})
@@ -420,10 +490,10 @@ async def _descrever(
         descricao = f"{_curto(marcado['servico'])} de {_quando(str(marcado['inicio']))}"
     except (KeyError, ValueError):
         raise Recusada("Não consegui conferir esse agendamento na agenda.") from None
-    if nome == "gerar_cobranca":
-        valor = await _valor_da_cobranca(marcado, ferramentas, conversa_id, nomes, visto)
-        descricao = f"{_reais(valor)} para pagar {descricao}"
-    return descricao, argumentos
+    if nome != "gerar_cobranca":
+        return descricao, argumentos, None
+    valor = await _valor_da_cobranca(marcado, ferramentas, conversa_id, nomes, visto)
+    return f"{_reais(valor)} para pagar {descricao}", argumentos, valor
 
 
 async def _valor_da_cobranca(
@@ -431,8 +501,10 @@ async def _valor_da_cobranca(
 ) -> int:
     """O valor que a pergunta mostra: o da cobrança que já existe ou o preço do catálogo.
 
-    É o mesmo que o servidor usa ao gerar (ele não recebe valor de ninguém). Sem como
-    conferir, nada de pergunta: Recusada.
+    É uma previsão: o servidor decide o valor ao gerar (ele não recebe valor de ninguém), e o
+    catálogo pode mudar até o "sim" ou a cobrança ativa pode não estar entre as consultadas.
+    Por isso o valor fica com a pendência e executar() confere a resposta. Sem como conferir,
+    ou com mais de um serviço de mesmo nome no catálogo, nada de pergunta: Recusada.
     """
     if visto.cobrancas is None and "consultar_cobrancas" in nomes:
         consulta = await ferramentas.chamar("consultar_cobrancas", {"cliente": conversa_id})
@@ -453,11 +525,11 @@ async def _valor_da_cobranca(
         if visto.servicos is None and "consultar_servicos" in nomes:
             consulta = await ferramentas.chamar("consultar_servicos", {})
             _anotar("consultar_servicos", {}, consulta, visto)
-        procurado = normalizar(str(marcado.get("servico", "")))
-        servico = next(
-            (s for s in visto.servicos or [] if normalizar(s["nome"]) == procurado), None
-        )
-        valor = _valor(servico.get("preco_centavos")) if servico else None
+        procurado = nome_no_catalogo(str(marcado.get("servico", "")))
+        achados = [s for s in visto.servicos or [] if nome_no_catalogo(s["nome"]) == procurado]
+        if len(achados) != 1:
+            raise Recusada(SEM_PRECO)
+        valor = _valor(achados[0].get("preco_centavos"))
     if valor is None:
         raise Recusada("Não consegui conferir o valor desse serviço.")
     if valor == 0:
@@ -471,6 +543,8 @@ class Executada:
     registro: str  # o que fica na conversa, para a equipe
     # O que fica no histórico no lugar de `texto`: sem o código de pagamento.
     guardado: str | None = None
+    # A ação aconteceu, mas a equipe precisa continuar a conversa (ex.: o valor mudou).
+    transferir: bool = False
 
     @property
     def para_guardar(self) -> str:
@@ -495,13 +569,55 @@ async def executar(
         resultado = await ferramentas.chamar(pendencia.ferramenta, enviados, LEITURA_DA_ACAO)
     except ErroDeFerramenta as erro:
         return Executada(str(erro), registro(pendencia, agora, f"falhou: {erro}"))
+    if pendencia.ferramenta == "gerar_cobranca":
+        return _cobrada(pendencia, argumentos, resultado, agora)
     texto = definicao.sucesso(argumentos, resultado)
-    desfecho = "já estava paga" if _cobranca_de(resultado).get("situacao") == "paga" else ""
-    feito = registro(pendencia, agora, f"{desfecho or 'concluída'}{_qual(resultado)}")
-    # O código Pix vai ao cliente, mas nem o registro nem o histórico o guardam.
+    return Executada(texto, registro(pendencia, agora, f"concluída{_qual(resultado)}"))
+
+
+def cobranca_gerada_no_contrato(cobranca: object, agendamento: str) -> bool:
+    """A resposta de gerar_cobranca: a cobrança deste agendamento, pendente ou paga."""
+    if not cobranca_no_contrato(cobranca) or cobranca["agendamento"] != agendamento:
+        return False
+    pix = cobranca.get("pix_copia_e_cola")
+    if pix is not None and (len(pix) > 512 or not pix.isprintable()):
+        return False
+    if cobranca["situacao"] == "paga":
+        return pix is None or not pix.strip()  # paga não tem código
+    return cobranca["situacao"] == "pendente"
+
+
+def _cobrada(
+    pendencia: Pendencia, argumentos: dict[str, str], resultado: dict, agora: datetime
+) -> Executada:
+    """O desfecho de gerar_cobranca, conferido. Fora do contrato: ResultadoDesconhecido (o
+    pedido saiu e não dá para dizer ao cliente o que aconteceu; a equipe confere)."""
+    cobranca = resultado.get("cobranca") if isinstance(resultado, dict) else None
+    if not cobranca_gerada_no_contrato(cobranca, argumentos["agendamento"]):
+        raise ResultadoDesconhecido("gerar_cobranca respondeu fora do contrato.")
+    qual = _qual(resultado)
+    if cobranca["situacao"] == "paga":
+        return Executada(JA_PAGA, registro(pendencia, agora, f"já estava paga{qual}"))
+    valor, mostrado = cobranca["valor_centavos"], _valor(pendencia.valor_centavos)
+    if mostrado is not None and valor != mostrado:
+        # O cliente disse sim a outro valor: nada de código. A equipe confere com ele.
+        texto = (
+            f"O valor mudou: a cobrança ficou em {_reais(valor)}, e não {_reais(mostrado)} "
+            "como eu informei. Chamei uma pessoa da equipe para conferir com você antes do "
+            "pagamento. Ela responde por aqui assim que puder."
+        )
+        diferenca = f"concluída com valor diferente do informado: cobrado {_reais(valor)}, "
+        diferenca += f"informado {_reais(mostrado)}{qual}"
+        return Executada(texto, registro(pendencia, agora, diferenca), transferir=True)
     pix = _pix(resultado)
-    guardado = texto.replace(pix, CODIGO_NAO_GUARDADO) if pix and pix in texto else None
-    return Executada(texto, feito, guardado)
+    if pix is None:
+        # Pendente sem código está no contrato: a equipe envia o código.
+        sem_codigo = f"concluída sem código de pagamento; a equipe envia{qual}"
+        return Executada(COBRANCA_GERADA, registro(pendencia, agora, sem_codigo), transferir=True)
+    texto = _sucesso_cobranca(argumentos, resultado)
+    # O código Pix vai ao cliente, mas nem o registro nem o histórico o guardam.
+    guardado = texto.replace(pix, CODIGO_NAO_GUARDADO) if pix in texto else None
+    return Executada(texto, registro(pendencia, agora, f"concluída{qual}"), guardado)
 
 
 def registro(pendencia: Pendencia, agora: datetime, resultado: str) -> str:

@@ -351,6 +351,10 @@ class Atendimento:
         log.info("Conversa %s: %s executada.", conversa.id, pendencia.ferramenta)
         # Registra antes de avisar: se o envio falhar, a equipe ainda vê o que foi feito.
         await self._registrar_acao(conversa, feita.registro)
+        if feita.transferir:
+            # A ação aconteceu, mas a equipe continua: o texto ao cliente já diz isso.
+            await _fora(self._repositorio.mudar, conversa.id, Situacao.AGUARDANDO_HUMANO, 0)
+            log.info("Conversa %s transferida para a equipe.", conversa.id)
         await self._dizer(conversa, Autor.AGENTE, feita.texto, guardar=feita.para_guardar)
         return True
 

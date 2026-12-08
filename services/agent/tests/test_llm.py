@@ -412,6 +412,46 @@ def test_llm_falso_reconhece_pagar_e_consultar_cobranca(frase, esperada):
     assert LLMFalso().decidir(frase, [], [], COM_COBRANCA, [], HOJE) == esperada
 
 
+@pytest.mark.parametrize(
+    "frase",
+    [
+        "Vocês aceitam pix?",
+        "Quais as formas de pagamento?",
+        "Aceita cartão ou só pix?",
+        "Como funciona o pagamento?",
+        "Posso pagar no cartão?",
+    ],
+)
+def test_llm_falso_duvida_sobre_pagamento_vai_ao_acervo_e_nao_a_cobranca(frase):
+    pagamento = [Fonte("Aceitamos Pix, dinheiro e cartão.", "faq.md", 0.9)]
+
+    decisao = LLMFalso().decidir(frase, pagamento, [], COM_COBRANCA, [], HOJE)
+
+    assert decisao == Responder("Aceitamos Pix, dinheiro e cartão. [faq.md]")
+
+
+@pytest.mark.parametrize(
+    "frase",
+    [
+        "Quero agendar uma escova amanhã às 9h, posso pagar no cartão?",
+        "Quero marcar uma escova amanhã às 9h e quero pagar no pix",
+    ],
+)
+def test_llm_falso_agendar_vence_pagar_na_mesma_frase(frase):
+    ferramentas = [*COM_COBRANCA, Ferramenta("consultar_servicos", "", {}), AGENDAR]
+
+    decisao = LLMFalso().decidir(frase, [], [], ferramentas, [], HOJE)
+
+    assert decisao == Chamar("consultar_servicos", {})
+
+
+@pytest.mark.parametrize("frase", ["Vocês aceitam pix?", "Quais as formas de pagamento?"])
+def test_llm_falso_duvida_de_pagamento_depois_dos_agendamentos_nao_propoe_cobranca(frase):
+    assert _depois(frase, {"agendamentos": [AGENDAMENTO]}) == Responder(
+        "Seus agendamentos: Escova em 28/11/2026 às 09:00 (código a1)."
+    )
+
+
 def test_llm_falso_sem_ferramenta_de_cobranca_nao_pede_cobranca():
     so_agenda = [Ferramenta("consultar_agendamentos", "", {})]
 

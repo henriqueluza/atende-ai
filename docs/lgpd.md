@@ -28,7 +28,7 @@ O que **não** é guardado: nome do perfil, foto de perfil, áudio, vídeo, figu
 
 ### Horários e cobranças pela conversa
 
-- **O código de pagamento não é guardado pelo agente.** O Pix copia e cola vai ao cliente na mensagem de sucesso, mas no histórico da conversa essa mensagem fica com "[código Pix enviado ao cliente; não fica guardado]" no lugar do código. Ele não entra no registro de sistema da ação nem no log, e não vai ao modelo: `consultar_cobrancas` chega ao modelo sem o código. Quem guarda o código é o servidor MCP, junto da cobrança.
+- **O código de pagamento não é guardado pelo agente.** O Pix copia e cola vai ao cliente na mensagem de sucesso, mas no histórico da conversa essa mensagem fica com "[código Pix enviado ao cliente; não fica guardado]" no lugar do código. Ele não entra no registro de sistema da ação nem no log, e não vai ao modelo: o resultado das consultas chega ao modelo só com os campos de uma lista fechada, sem o código e sem link ou QR code de pagamento. A pendência de cobrança guarda o valor mostrado na pergunta (para conferir a resposta do servidor), nunca o código. Quem guarda o código é o servidor MCP, junto da cobrança.
 - **O que a equipe passa a ver:** pela rota `GET /conversas/{id}/agenda` (com o token da equipe), os horários futuros do cliente daquela conversa (serviço, início, fim e situação) e as cobranças (serviço, valor, situação, e o início e a situação do horário de cada uma), lidos na hora do servidor MCP. O código de pagamento não vai para a equipe. O agente não guarda nada disso: cada pedido consulta o servidor, sempre com o id da conversa da URL como cliente.
 
 ## O que o cliente fica sabendo

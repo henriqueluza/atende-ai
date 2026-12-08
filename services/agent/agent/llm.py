@@ -151,11 +151,20 @@ _CANCELAR = re.compile(r"\b(cancel\w*|desmarc\w*)\b")
 _MEUS = re.compile(r"\bmeus? (agendamentos?|horarios?)\b|\btenho (algum )?(horario|agendamento)")
 _AGENDAR = re.compile(r"\b(agend\w*|marc(ar|a|o)|reserv\w*)\b")
 _LIVRES = re.compile(r"\b(vagas?|livres?|disponive\w*)\b|\btem horario")
-# Pagamento: "já paguei?" consulta; "quero pagar", "pix", "gerar cobrança" pedem a cobrança.
+# Pagamento: "já paguei?" consulta; "quero pagar", "me manda o pix", "gerar a cobrança" pedem a
+# cobrança. Só com intenção de pagar: "vocês aceitam pix?" e "formas de pagamento" são dúvidas
+# para o acervo, e "posso pagar no cartão?" não gera nada.
 _JA_PAGOU = re.compile(
     r"\b(ja )?paguei\b|\bminhas cobrancas\b|\b(esta|ta|foi) pago\b|\bsituacao do pagamento\b"
 )
-_PAGAR = re.compile(r"\b(pagar|pagamento|pix|cobrar|cobranca)\b")
+_PAGAR = re.compile(
+    r"^pagar\b"
+    r"|\b(quero|queria|gostaria de|preciso|vou) pagar\b"
+    r"|\b(gerar|gera|gere|mandar|manda|mande|enviar|envia|envie|passar|passa|passe)"
+    r"( de novo| novamente)?( me)? (o |a |um |uma )?(pix|cobranca|codigo|link)\b"
+)
+# Pedido de agendar na mesma frase (o verbo, não "agendamento"): agendar vence pagar.
+_PEDE_AGENDAR = re.compile(r"\b(agendar|agenda|agende|marcar|marca|marque|reservar|reserva)\b")
 _GATILHOS = {"agendar", "marcar", "marca", "reservar", "para", "pra"}
 _NAO_E_SERVICO = set(
     "um uma o a os as de do da para pra meu minha horario horarios dia hoje amanha depois livre "
@@ -213,7 +222,8 @@ class LLMFalso:
             return Chamar("consultar_agendamentos", {})
         if _JA_PAGOU.search(normal) and "consultar_cobrancas" in nomes:
             return Chamar("consultar_cobrancas", {})
-        if _PAGAR.search(normal) and {"consultar_agendamentos", "gerar_cobranca"} <= nomes:
+        pagar = _PAGAR.search(normal) and not _PEDE_AGENDAR.search(normal)
+        if pagar and {"consultar_agendamentos", "gerar_cobranca"} <= nomes:
             return Chamar("consultar_agendamentos", {})  # qual agendamento pagar
         if quer_agendar and nomes & {"agendar", "consultar_horarios"}:
             if pelo_catalogo and dia:
@@ -341,7 +351,7 @@ def _acao_sobre_agendamento(normal: str, nomes: set[str]) -> tuple[str | None, s
     """Depois de consultar os agendamentos: cancelar um, pagar um ou só listar."""
     if _CANCELAR.search(normal):
         return "cancelar_agendamento", "cancelar"
-    if _PAGAR.search(normal) and "gerar_cobranca" in nomes:
+    if _PAGAR.search(normal) and not _PEDE_AGENDAR.search(normal) and "gerar_cobranca" in nomes:
         return "gerar_cobranca", "pagar"
     return None, ""
 

@@ -8,10 +8,16 @@ import logging
 
 import pytest
 from agenda_falsa import TODAS
-from agent.acoes import CODIGO_NAO_GUARDADO, JA_PAGA, NAO_COBRADO
-from agent.atendimento import PROBLEMA
-from agent.conversas import Autor
-from agent.llm import Chamar, Responder
+from agent.acoes import (
+    COBRANCA_GERADA,
+    CODIGO_NAO_GUARDADO,
+    JA_PAGA,
+    NAO_COBRADO,
+    SEM_PRECO,
+)
+from agent.atendimento import PROBLEMA, SEM_CONFIRMACAO
+from agent.conversas import Autor, Situacao
+from agent.llm import Chamar, Fonte, Responder
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .test_acoes import AMANHA, RESPONDA, Cenario, LLMRoteiro
@@ -219,7 +225,7 @@ async def test_sem_como_conferir_o_valor_nao_ha_pergunta(conversas):
     await cenario.cliente("Quero pagar")
 
     [passo] = llm.voltas[-1]["passos"]
-    assert passo.erro == "Não consegui conferir o valor desse serviço."
+    assert passo.erro == SEM_PRECO
     assert cenario.conversas.tomar_pendencia(cenario.conversa.id) is None
 
 
@@ -269,3 +275,258 @@ async def test_cobrancas_fora_do_contrato_viram_problema_tecnico(conversas, cobr
         return {"cobrancas": cobrancas}
 
     assert (await cenario.cliente("Já paguei?"))[-1] == PROBLEMA
+
+
+# --- Dúvida sobre pagamento não é pedido de cobrança ---
+
+
+async def _com_faq_de_pagamento(cenario):
+    async def buscar(pergunta: str, k: int) -> list[Fonte]:
+        return [Fonte("Aceitamos Pix, dinheiro e cartão.", "faq.md", 0.9)]
+
+    cenario.atendimento._buscar = buscar
+
+
+@pytest.mark.parametrize("frase", ["Vocês aceitam pix?", "Quais as formas de pagamento?"])
+@pytest.mark.parametrize("com_agendamento", [False, True])
+async def test_duvida_sobre_pagamento_responde_pelo_acervo(cenario, frase, com_agendamento):
+    await _com_faq_de_pagamento(cenario)
+    await cenario.cliente("Oi")
+    if com_agendamento:
+        await _marcado(cenario)
+
+    assert await cenario.cliente(frase) == ["Aceitamos Pix, dinheiro e cartão."]
+    assert cenario.conversas.tomar_pendencia(cenario.conversa.id) is None
+    assert cenario.acoes() == []
+
+
+async def test_agendar_e_perguntar_do_cartao_agenda_e_nao_cobra(cenario):
+    await _com_faq_de_pagamento(cenario)
+    await _marcado(cenario)
+
+    [pergunta] = await cenario.cliente(
+        "Quero agendar uma escova amanhã às 9h, posso pagar no cartão?"
+    )
+
+    assert pergunta == f"Confirma Escova em 28/11/2026 às 09:00? {RESPONDA}"
+    assert cenario.conversas.tomar_pendencia(cenario.conversa.id).ferramenta == "agendar"
+
+
+# --- O valor da pergunta é o valor cobrado ---
+
+
+async def test_catalogo_muda_entre_a_pergunta_e_o_sim_nao_manda_codigo(cenario):
+    meu = await _marcado(cenario)
+    assert await cenario.cliente("Quero pagar") == [PERGUNTA_CORTE]
+    cenario.agenda.servicos["Corte masculino"] = (30, 9900)
+
+    [resposta] = await cenario.cliente("sim")
+
+    assert resposta == (
+        "O valor mudou: a cobrança ficou em R$ 99,00, e não R$ 45,00 como eu informei. Chamei "
+        "uma pessoa da equipe para conferir com você antes do pagamento. Ela responde por aqui "
+        "assim que puder."
+    )
+    [cobranca] = cenario.agenda.cobrancas
+    (_, registro), _ = cenario.guardadas()[-2:]
+    assert registro.startswith(f"Ação gerar_cobranca (agendamento={meu}) confirmada em ")
+    assert registro.endswith(
+        ": concluída com valor diferente do informado: cobrado R$ 99,00, informado R$ 45,00 "
+        f"(cobranca {cobranca})."
+    )
+    assert _pix(cenario) not in resposta
+    assert cenario.conversa.situacao == Situacao.AGUARDANDO_HUMANO
+
+
+async def test_cobranca_ativa_fora_das_vinte_mais_recentes_tambem_e_conferida(cenario):
+    meu = await _marcado(cenario)
+    cenario.agenda._gerar(cenario.conversa.id, meu)  # pendente a R$ 45,00
+    cenario.agenda.servicos["Corte masculino"] = (30, 6000)  # o catálogo mudou depois
+    cenario.agenda.horarios = [f"{hora:02d}:30" for hora in range(20)]
+    for hora in range(20):  # vinte cobranças mais novas, canceladas, escondem a pendente
+        outro = cenario.agenda.marcar(cenario.conversa.id, "Escova", f"{AMANHA}T{hora:02d}:30")
+        cenario.agenda._gerar(cenario.conversa.id, outro)
+        cenario.agenda.agendamentos[outro]["situacao"] = "cancelado"
+        for cobranca in cenario.agenda.cobrancas.values():
+            if cobranca["agendamento"] == outro:
+                cobranca["situacao"] = "cancelada"
+
+    [pergunta] = await cenario.cliente(f"Quero pagar {meu}")
+    [resposta] = await cenario.cliente("sim")
+
+    assert pergunta.startswith("Posso gerar o Pix de R$ 60,00 para pagar Corte masculino")
+    assert resposta.startswith("O valor mudou: a cobrança ficou em R$ 45,00, e não R$ 60,00")
+    assert cenario.conversa.situacao == Situacao.AGUARDANDO_HUMANO
+
+
+async def test_servico_com_pontuacao_usa_o_preco_dele_e_nao_o_do_parecido(cenario):
+    cenario.agenda.servicos = {"Corte Barba": (30, 3000), "Corte + Barba": (60, 8000)}
+    await _marcado(cenario, "Corte + Barba")
+
+    [pergunta] = await cenario.cliente("Quero pagar")
+    [resposta] = await cenario.cliente("sim")
+
+    assert pergunta.startswith("Posso gerar o Pix de R$ 80,00 para pagar Corte + Barba de ")
+    assert resposta == f"Pronto! Para pagar R$ 80,00, use este Pix copia e cola:\n{_pix(cenario)}"
+
+
+async def test_dois_servicos_de_mesmo_nome_no_catalogo_nao_viram_pergunta(cenario):
+    cenario.agenda.servicos = {"Escova": (45, 5000), "ESCOVA ": (45, 9000)}
+    await _marcado(cenario, "Escova")
+
+    assert await cenario.cliente("Quero pagar") == [SEM_PRECO]
+    assert cenario.conversas.tomar_pendencia(cenario.conversa.id) is None
+
+
+# --- Resposta de gerar_cobranca fora do contrato ---
+
+_COBRANCA_BOA = {
+    "id": "c1",
+    "servico": "Corte masculino",
+    "valor_centavos": 4500,
+    "situacao": "pendente",
+    "pix_copia_e_cola": "PIX-DE-TESTE-NAO-PAGAVEL",
+}
+
+
+def _cenario_com_gerar(conversas, responder) -> Cenario:
+    sem_gerar = tuple(nome for nome in TODAS if nome != "gerar_cobranca")
+    cenario = Cenario(conversas, ferramentas=sem_gerar)
+
+    @cenario.servidor.tool(name="gerar_cobranca")
+    async def gerar(cliente: str, agendamento: str) -> dict:
+        cenario.agenda.chamadas.append(("gerar_cobranca", {"agendamento": agendamento}))
+        return {"cobranca": responder(agendamento)}
+
+    return cenario
+
+
+@pytest.mark.parametrize(
+    "estragar",
+    [
+        lambda c: {**c, "valor_centavos": -1},
+        lambda c: {**c, "valor_centavos": 10**40},
+        lambda c: {**c, "valor_centavos": "4500"},
+        lambda c: {**c, "situacao": ["pendente"]},
+        lambda c: {**c, "situacao": "cancelada"},
+        lambda c: {**c, "id": "c" * 5000},
+        lambda c: {**c, "pix_copia_e_cola": "P" * 5000},
+        lambda c: {**c, "pix_copia_e_cola": "PIX\x00"},
+        lambda c: {**c, "situacao": "paga"},  # paga com código
+        lambda c: {**c, "agendamento": "outro-agendamento"},
+        lambda c: [c],
+    ],
+)
+async def test_gerar_cobranca_fora_do_contrato_vai_para_a_equipe(conversas, estragar):
+    cenario = _cenario_com_gerar(
+        conversas, lambda agendamento: estragar({**_COBRANCA_BOA, "agendamento": agendamento})
+    )
+    meu = await _marcado(cenario)
+    assert await cenario.cliente("Quero pagar") == [PERGUNTA_CORTE]
+
+    assert await cenario.cliente("sim") == [SEM_CONFIRMACAO]
+
+    (_, registro), (autor, _) = cenario.guardadas()[-2:]
+    assert registro.startswith(f"Ação gerar_cobranca (agendamento={meu}) confirmada em ")
+    assert registro.endswith(": resultado desconhecido, conferir.")
+    assert autor == Autor.SISTEMA
+    assert cenario.conversa.situacao == Situacao.AGUARDANDO_HUMANO
+    assert all("PIX" not in texto for _, texto in cenario.guardadas())
+
+
+@pytest.mark.parametrize("pix", [None, "", "   ", "\x00\x01"])
+async def test_pendente_sem_codigo_avisa_que_a_equipe_envia_e_transfere(conversas, pix):
+    cenario = _cenario_com_gerar(
+        conversas,
+        lambda agendamento: {**_COBRANCA_BOA, "agendamento": agendamento, "pix_copia_e_cola": pix},
+    )
+    meu = await _marcado(cenario)
+    await cenario.cliente("Quero pagar")
+
+    if pix == "\x00\x01":  # caractere de controle: fora do contrato
+        assert await cenario.cliente("sim") == [SEM_CONFIRMACAO]
+        return
+    assert await cenario.cliente("sim") == [COBRANCA_GERADA]
+
+    (_, registro), _ = cenario.guardadas()[-2:]
+    assert registro.endswith(": concluída sem código de pagamento; a equipe envia (cobranca c1).")
+    assert registro.startswith(f"Ação gerar_cobranca (agendamento={meu}) ")
+    assert cenario.conversa.situacao == Situacao.AGUARDANDO_HUMANO
+
+
+# --- O que volta ao modelo ---
+
+
+async def test_so_os_campos_do_contrato_da_cobranca_voltam_ao_modelo(conversas):
+    llm = LLMRoteiro()
+    sem = tuple(nome for nome in TODAS if nome != "consultar_cobrancas")
+    cenario = Cenario(conversas, llm, ferramentas=sem)
+
+    @cenario.servidor.tool()
+    async def consultar_cobrancas(cliente: str) -> dict:
+        return {
+            "cobrancas": [
+                {
+                    "id": "c1",
+                    "agendamento": "a1",
+                    "servico": "Escova",
+                    "valor_centavos": 5000,
+                    "situacao": "pendente",
+                    "pix_copia_e_cola": "PIX-DE-TESTE-NAO-PAGAVEL",
+                    "inicio": "2026-11-28T09:00",
+                    "agendamento_situacao": "marcado",
+                    "link_de_pagamento": "https://pagamento.invalid/PIX-DE-TESTE",
+                    "qr_code": "PIX-DE-TESTE-NAO-PAGAVEL",
+                }
+            ],
+            "enorme": "x" * 200_000,
+        }
+
+    llm.decisoes += [Chamar("consultar_cobrancas", {}, "t1"), Responder("Ok.")]
+    await cenario.cliente("Já paguei?")
+
+    [passo] = llm.voltas[-1]["passos"]
+    assert passo.resultado == {
+        "cobrancas": [
+            {
+                "id": "c1",
+                "agendamento": "a1",
+                "servico": "Escova",
+                "valor_centavos": 5000,
+                "situacao": "pendente",
+                "inicio": "2026-11-28T09:00",
+                "agendamento_situacao": "marcado",
+            }
+        ]
+    }
+
+
+def test_as_outras_consultas_tambem_so_mandam_os_campos_do_contrato_ao_modelo():
+    from agent.acoes import ITENS_AO_MODELO, TEXTO_AO_MODELO, _para_o_modelo
+
+    servico = {"nome": "Escova", "duracao_minutos": 45, "preco_centavos": 5000, "custo": 1}
+    agendamento = {
+        "id": "a1",
+        "servico": "E" * 200_000,
+        "inicio": "2026-11-28T09:00",
+        "fim": "2026-11-28T09:45",
+        "situacao": "marcado",
+        "telefone": "5511900000000",
+        "notas": {"interno": True},
+    }
+
+    horarios = _para_o_modelo(
+        "consultar_horarios",
+        {"servico": servico, "dia": "2026-11-28", "horarios": ["09:00"] * 500, "extra": "x"},
+    )
+    agendamentos = _para_o_modelo("consultar_agendamentos", {"agendamentos": [agendamento]})
+    servicos = _para_o_modelo("consultar_servicos", {"servicos": [servico, "texto solto"]})
+
+    assert horarios["servico"] == {"nome": "Escova", "duracao_minutos": 45, "preco_centavos": 5000}
+    assert set(horarios) == {"servico", "dia", "horarios"}
+    assert len(horarios["horarios"]) == ITENS_AO_MODELO
+    [visto] = agendamentos["agendamentos"]
+    assert set(visto) == {"id", "servico", "inicio", "fim", "situacao"}
+    assert len(visto["servico"]) == TEXTO_AO_MODELO
+    assert servicos["servicos"][1] == {}
+    assert _para_o_modelo("gerar_cobranca", {"cobranca": {"pix_copia_e_cola": "P"}}) == {}
