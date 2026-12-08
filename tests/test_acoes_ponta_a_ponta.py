@@ -1,8 +1,10 @@
 """Uma ação pela conversa, de ponta a ponta (ADR 0012).
 
 O cliente pergunta o horário, pede para agendar e confirma pelo webhook do WhatsApp. A busca
-passa pelo servidor MCP e pelo core-api de verdade; a agenda é a falsa (agenda_falsa.py),
-instalada no mesmo servidor MCP. A equipe vê o registro da ação pelo serviço do agente.
+passa pelo servidor MCP e pelo core-api de verdade. A agenda é instalada no mesmo servidor MCP:
+a falsa (agenda_falsa.py) no primeiro teste e a do servidor MCP de verdade (catálogo de
+exemplos/servicos.toml, guardada em memória) nos outros, para que um desencontro de contrato
+entre o agente e o servidor quebre aqui. A equipe vê o registro da ação pelo serviço do agente.
 """
 
 import hashlib
@@ -10,6 +12,7 @@ import hmac
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from agenda_falsa import AgendaFalsa
@@ -24,6 +27,9 @@ from agent.llm import LLMFalso
 from agent.servico import criar_app as criar_servico
 from agent.whatsapp import criar_app as criar_webhook
 from fastapi.testclient import TestClient
+from mcp_server import ferramentas_agenda
+from mcp_server.agenda import Agenda, AgendaMemoria, Limites
+from mcp_server.catalogo import ler_catalogo
 
 EXEMPLOS = Path(__file__).parent.parent / "exemplos"
 WHATSAPP = WhatsApp("106540352242922", "token", "segredo-de-teste", "verificacao-de-teste", "v23.0")
@@ -42,17 +48,24 @@ class Relogio:
 
 
 class Salao:
-    def __init__(self, sistema, conversas, como_equipe) -> None:
+    def __init__(self, sistema, conversas, como_equipe, agenda_real: bool = False) -> None:
         self.canal = CanalFalso()
-        self.agenda = AgendaFalsa()
-        self.agenda.instalar(sistema.mcp)  # as ferramentas de agenda no servidor MCP de verdade
+        relogio = Relogio()
+        if agenda_real:
+            catalogo = ler_catalogo(EXEMPLOS / "servicos.toml")
+            fuso = ZoneInfo("America/Sao_Paulo")
+            self.agenda = Agenda(catalogo, AgendaMemoria(), fuso, Limites(), lambda: relogio.agora)
+            ferramentas_agenda.registrar(sistema.mcp, self.agenda)
+        else:
+            self.agenda = AgendaFalsa()
+            self.agenda.instalar(sistema.mcp)  # as ferramentas de agenda no servidor MCP
         atendimento = Atendimento(
             conversas,
             self.canal,
             sistema.buscar,
             LLMFalso(),
             Regras(limite_por_minuto=50),
-            Relogio(),
+            relogio,
             ferramentas=ferramentas_por_mcp(sistema.mcp),
         )
         self.webhook = TestClient(criar_webhook(atendimento, WHATSAPP))
@@ -83,15 +96,25 @@ class Salao:
         return [texto for _, texto in self.canal.enviadas]
 
 
-@pytest.fixture
-def salao(sistema, request, como_equipe) -> Salao:
+def _conversas(request):
     if "postgres" in request.node.name:
         conversas = ConversasPostgres(request.getfixturevalue("url_postgres_limpo"))
         conversas.preparar()
-    else:
-        conversas = ConversasMemoria()
+        return conversas
+    return ConversasMemoria()
+
+
+@pytest.fixture
+def salao(sistema, request, como_equipe) -> Salao:
     ingerir(EXEMPLOS / "faq-salao.md", "publico", sistema.core_api)
-    return Salao(sistema, conversas, como_equipe)
+    return Salao(sistema, _conversas(request), como_equipe)
+
+
+@pytest.fixture
+def salao_real(sistema, request, como_equipe) -> Salao:
+    """O salão com a agenda do servidor MCP de verdade (a do PR #54), em memória."""
+    ingerir(EXEMPLOS / "faq-salao.md", "publico", sistema.core_api)
+    return Salao(sistema, _conversas(request), como_equipe, agenda_real=True)
 
 
 def test_cliente_pergunta_horario_agenda_confirma_e_a_equipe_ve_o_registro(salao):
@@ -130,3 +153,79 @@ def test_cliente_pergunta_horario_agenda_confirma_e_a_equipe_ve_o_registro(salao
     assert salao.cliente("Tem horário livre para corte masculino amanhã?") == [
         "Horários livres para Corte masculino em 28/11/2026: 09:00, 10:00."
     ]
+
+
+# --- Contra a agenda do servidor MCP de verdade ---
+
+RESPONDA = "Responda SIM para confirmar ou NÃO para desistir."
+
+
+def _livres(*horas: str) -> str:
+    return "Horários livres para Corte masculino em 28/11/2026: " + ", ".join(horas) + "."
+
+
+# Corte masculino leva 30 minutos e o salão abre às 9h: o LLM falso mostra os 12 primeiros.
+MANHA = ("09:00", "09:30", "10:00", "10:30", "11:00", "11:30", "12:00", "12:30", "13:00", "13:30")
+
+
+def test_agenda_real_pergunta_qual_marca_lista_recusa_e_cancela(salao_real):
+    salao = salao_real
+
+    # "corte" não é nome do catálogo: o atendente pergunta qual deles (depois do aviso).
+    _, pergunta = salao.cliente("Quero agendar um corte amanhã às 14h")
+    assert pergunta == "Temos Corte feminino, Corte masculino e Corte infantil. Qual deles?"
+    assert salao.cliente("corte masculino amanhã às 14h") == [
+        f"Confirma Corte masculino em 28/11/2026 às 14:00? {RESPONDA}"
+    ]
+    assert salao.cliente("Sim") == [
+        "Pronto! Seu horário de Corte masculino ficou marcado para 28/11/2026 às 14:00."
+    ]
+
+    [conversa] = salao.equipe.get("/conversas").json()["conversas"]
+    [marcado] = salao.agenda.agendamentos(conversa["id"])  # o cliente é o id da conversa
+    assert (marcado.cliente, marcado.servico) == (conversa["id"], "Corte masculino")
+    historico = salao.equipe.get(f"/conversas/{conversa['id']}").json()["mensagens"]
+    registro = historico[-2]
+    assert registro["autor"] == "sistema"
+    assert registro["texto"].startswith(
+        "Ação agendar (servico=Corte masculino, inicio=2026-11-28T14:00) confirmada em "
+    )
+    assert f"concluída (agendamento {marcado.id})" in registro["texto"]
+    assert TELEFONE not in json.dumps(historico)
+
+    assert salao.cliente("Quais são meus agendamentos?") == [
+        f"Seus agendamentos: Corte masculino em 28/11/2026 às 14:00 (código {marcado.id})."
+    ]
+    assert salao.cliente("Tem horário livre para corte masculino amanhã?") == [
+        _livres(*MANHA, "14:30", "15:00")
+    ]
+
+    # Escova (45 min) às 14h bate no corte: recusa com os livres, sem pergunta nem pendência.
+    [recusa] = salao.cliente("Quero agendar uma escova amanhã às 14h")
+    assert recusa.startswith("Esse horário não está livre. Livres nesse dia: 09:00, 09:30, ")
+    assert "13:30" not in recusa and "14:00" not in recusa and "14:30" in recusa
+    assert len(salao.agenda.agendamentos(conversa["id"])) == 1
+
+    # Serviço que não existe: lista o catálogo.
+    nomes = [servico.nome for servico in salao.agenda.catalogo.servicos]
+    assert salao.cliente("Quero agendar uma massagem amanhã às 14h") == [
+        f"Os serviços que agendo por aqui são: {', '.join(nomes[:-1])} e {nomes[-1]}. Qual deles?"
+    ]
+
+    assert salao.cliente("Quero cancelar meu agendamento") == [
+        f"Confirma o cancelamento de Corte masculino de 28/11/2026 às 14:00? {RESPONDA}"
+    ]
+    assert salao.agenda.agendamentos(conversa["id"]) != []  # nada antes do "sim"
+    assert salao.cliente("Sim") == ["Pronto, o agendamento foi cancelado."]
+    assert salao.agenda.agendamentos(conversa["id"]) == []
+    assert salao.cliente("Tem horário livre para corte masculino amanhã?") == [
+        _livres(*MANHA, "14:00", "14:30")
+    ]
+
+    historico = salao.equipe.get(f"/conversas/{conversa['id']}").json()["mensagens"]
+    registros = [m["texto"] for m in historico if m["autor"] == "sistema"]
+    assert any(
+        texto.startswith(f"Ação cancelar_agendamento (agendamento={marcado.id}) confirmada em ")
+        and "concluída (agendamento " in texto
+        for texto in registros
+    )
