@@ -187,7 +187,7 @@ Marca só se o horário for um dos livres de `consultar_horarios`, e mais:
 
 - não marca no passado nem além de `AGENDA_DIAS_ADIANTE` dias (padrão 60);
 - não marca se o cliente já tem `AGENDA_MAXIMO_POR_CLIENTE` horários futuros marcados (padrão 3);
-- dois pedidos ao mesmo tempo para horários que se sobrepõem: só um é marcado, e o outro recebe "Esse horário não está mais livre.". A garantia é do banco (uma trava durante a marcação e uma restrição de exclusão na tabela), não do código que chama.
+- dois pedidos ao mesmo tempo para horários que se sobrepõem: só um é marcado, e o outro recebe "Esse horário não está mais livre.". A garantia é do banco (uma trava durante a marcação e uma restrição de exclusão na tabela), não do código que chama. As marcações entram em fila; um pedido que espera mais de 5 segundos pela vez (ou uma consulta que passa de 10) recebe a mensagem genérica de agenda indisponível.
 
 A agenda falsa tem um recurso só: dois serviços quaisquer não podem se sobrepor, mesmo que, na vida real, fossem feitos por pessoas diferentes. Regras reais (profissionais, folgas, feriados) ficam para o provedor real.
 
