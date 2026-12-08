@@ -471,16 +471,20 @@ async def test_conversa_apagada_durante_o_download_nao_recebe_aviso(cenario):
 
 
 async def test_varios_arquivos_ao_mesmo_tempo_confirmam_e_transferem_uma_vez(cenario):
-    comecaram = []
-    todos_comecaram = anyio.Event()
+    # As mensagens de um mesmo telefone passam uma de cada vez (a trava por conversa em
+    # receber): os downloads não se sobrepõem, e só o primeiro arquivo transfere.
+    baixando, pico = 0, 0
 
     class CanalLento(CanalFalso):
         async def baixar(self, midia, maximo):
-            comecaram.append(midia.id)
-            if len(comecaram) == 3:
-                todos_comecaram.set()
-            await todos_comecaram.wait()  # os três downloads terminam juntos
-            return await super().baixar(midia, maximo)
+            nonlocal baixando, pico
+            baixando += 1
+            pico = max(pico, baixando)
+            try:
+                await anyio.sleep(0.01)
+                return await super().baixar(midia, maximo)
+            finally:
+                baixando -= 1
 
     cenario.canal = cenario.atendimento._canal = CanalLento()
     await cenario.cliente("Que horas abrem?")
@@ -498,6 +502,7 @@ async def test_varios_arquivos_ao_mesmo_tempo_confirmam_e_transferem_uma_vez(cen
     assert [texto for _, texto in cenario.canal.enviadas] == [ARQUIVO_RECEBIDO]
     assert len(cenario.arquivos()) == 3
     assert cenario.conversa.situacao == Situacao.AGUARDANDO_HUMANO
+    assert pico == 1
 
 
 async def test_conversa_cheia_nem_baixa_o_arquivo(cenario):

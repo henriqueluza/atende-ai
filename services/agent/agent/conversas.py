@@ -53,6 +53,18 @@ class Resumo:
     ultima: Mensagem | None
 
 
+@dataclass(frozen=True)
+class Pendencia:
+    """Uma ação que o modelo pediu e espera a confirmação do cliente (ADR 0012).
+
+    Os argumentos não têm `cliente`: ele é preenchido pelo código na hora de executar.
+    """
+
+    ferramenta: str
+    argumentos: dict[str, str]
+    criada_em: datetime
+
+
 class ConversasIndisponiveis(Exception):
     """O banco das conversas falhou. A mensagem já é própria para mostrar à pessoa."""
 
@@ -90,6 +102,15 @@ class Repositorio(Protocol):
 
     def arquivo(self, id: str, arquivo_id: str) -> tuple[Arquivo, bytes] | None:
         """O arquivo e o conteúdo, só se ele for desta conversa."""
+
+    def guardar_pendencia(self, id: str, pendencia: Pendencia) -> None:
+        """Uma por conversa: a nova substitui a anterior. Some junto com a conversa."""
+
+    def tomar_pendencia(self, id: str) -> Pendencia | None:
+        """Tira e devolve a pendência, de uma vez só: duas chamadas nunca recebem a mesma."""
+
+    def apagar_pendencias(self, antes_de: datetime) -> int:
+        """Apaga as pendências criadas antes da data (vencidas). Devolve quantas saíram."""
 
 
 def mascarar(telefone: str) -> str:

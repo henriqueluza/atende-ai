@@ -2,18 +2,34 @@
 
 Junta as peças: o repositório de conversas, o canal por onde as respostas saem e o núcleo do
 agente (busca pelo servidor MCP + LLM). As regras de privacidade estão em docs/lgpd.md.
+
+Quando o servidor MCP oferece ferramentas de agenda, o modelo pode usá-las, e as ações só rodam
+depois do "sim" do cliente, decidido aqui em código (ADR 0012).
 """
 
 import logging
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import anyio
 from anyio import to_thread
 
+from agent.acoes import (
+    NADA_FEITO,
+    NAO_CONSEGUI,
+    ArgumentoInvalido,
+    Esgotada,
+    Pedida,
+    conduzir,
+    executar,
+    oferecidas,
+    registro,
+)
 from agent.arquivos import (
     ARQUIVO_RECEBIDO,
     Arquivo,
@@ -25,9 +41,18 @@ from agent.arquivos import (
     receber_arquivo,
     texto_da_recusa,
 )
-from agent.atendente import PERGUNTA_MAXIMA, SCORE_MINIMO, Buscar, ErroDeBusca, responder
+from agent.atendente import (
+    PERGUNTA_MAXIMA,
+    SCORE_MINIMO,
+    Buscar,
+    ErroDeBusca,
+    Ferramentas,
+    ResultadoDesconhecido,
+    buscar_fontes,
+    responder,
+)
 from agent.canal import TAMANHO_MAXIMO, Canal, Recebida
-from agent.conversas import Autor, Conversa, Mensagem, Repositorio, Resumo, Situacao
+from agent.conversas import Autor, Conversa, Mensagem, Pendencia, Repositorio, Resumo, Situacao
 from agent.llm import ATENDENTE, CLIENTE, LLM, SEM_RESPOSTA, ErroDoLLM, Fala, Fonte
 
 log = logging.getLogger("agent")
@@ -43,6 +68,8 @@ class Regras:
     historico: int = 6  # falas anteriores que o modelo recebe
     k: int = 3
     score_minimo: float = SCORE_MINIMO
+    confirmacao_minutos: int = 10  # depois disso a ação pendente não vale mais
+    fuso: str = "America/Sao_Paulo"  # do negócio: é nele que "amanhã" e "14h" fazem sentido
     arquivo_maximo_mb: int = 10  # tamanho máximo de um arquivo enviado pelo cliente
     arquivos_por_conversa: int = 20
 
@@ -64,6 +91,10 @@ TRANSFERIDA = "Certo! Chamei uma pessoa da equipe. Ela responde por aqui assim q
 NAO_SEI_TRANSFERIDA = (
     "Não consegui ajudar com isso, então chamei uma pessoa da equipe. "
     "Ela responde por aqui assim que puder."
+)
+SEM_CONFIRMACAO = (
+    "Não consegui confirmar se o seu pedido foi concluído. Chamei uma pessoa da equipe para "
+    "conferir, e ela responde por aqui assim que puder."
 )
 DADOS_APAGADOS = (
     "Pronto: apaguei esta conversa e os seus dados dos nossos registros. "
@@ -92,14 +123,17 @@ class Atendimento:
         llm: LLM,
         regras: Regras | None = None,
         agora: Callable[[], datetime] = lambda: datetime.now(UTC),
+        ferramentas: Ferramentas | None = None,
     ) -> None:
         self._repositorio = repositorio
         self._canal = canal
         self._buscar = buscar
+        self._ferramentas = ferramentas  # sem elas, só busca e redação, como na Etapa 3
         self._llm = llm
         self._regras = regras or Regras()
         self._agora = agora
         self._chegadas: dict[str, list[datetime]] = {}
+        self._em_atendimento: dict[str, tuple[anyio.Lock, int]] = {}  # telefone -> trava, usos
         # Vários arquivos chegando juntos: só um confirma e transfere (ver _receber_arquivo).
         self._trava_dos_arquivos = anyio.Lock()
 
@@ -122,7 +156,30 @@ class Atendimento:
         return False
 
     async def receber(self, recebida: Recebida) -> None:
-        """Trata uma mensagem de cliente. Entrega repetida da mesma mensagem não faz nada."""
+        """Trata uma mensagem de cliente. Entrega repetida da mesma mensagem não faz nada.
+
+        As mensagens de uma mesma conversa (um telefone, uma conversa) são tratadas uma de cada
+        vez: assim uma não troca a ação pendente debaixo da pergunta que a outra mostrou.
+        """
+        async with self._uma_de_cada_vez(recebida.telefone):
+            await self._receber(recebida)
+
+    @asynccontextmanager
+    async def _uma_de_cada_vez(self, telefone: str) -> AsyncIterator[None]:
+        """Trava por conversa, só neste processo. Some quando ninguém mais a espera."""
+        trava, usos = self._em_atendimento.get(telefone, (anyio.Lock(), 0))
+        self._em_atendimento[telefone] = (trava, usos + 1)
+        try:
+            async with trava:
+                yield
+        finally:
+            trava, usos = self._em_atendimento[telefone]
+            if usos == 1:
+                del self._em_atendimento[telefone]
+            else:
+                self._em_atendimento[telefone] = (trava, usos - 1)
+
+    async def _receber(self, recebida: Recebida) -> None:
         regras, agora = self._regras, self._agora()
         if self._passou_do_limite(recebida.telefone, agora):
             # Não guarda nem responde: protege o banco e a conta do modelo de uma enxurrada.
@@ -155,8 +212,14 @@ class Atendimento:
             # conversa volta para o atendente virtual em vez de ficar sem ninguém.
             await _fora(self._repositorio.mudar, conversa.id, Situacao.COM_AGENTE, 0)
 
+        # A ação pendente sai do repositório de uma vez: só esta mensagem pode confirmá-la, e
+        # qualquer outra coisa (inclusive pedir uma pessoa ou mandar um arquivo) já a descarta.
+        pendencia = await _fora(self._repositorio.tomar_pendencia, conversa.id)
         if recebida.midia:
+            # O arquivo passa a conversa para a equipe: a pendência não volta.
             await self._receber_arquivo(conversa, recebida.midia, agora)
+        elif pendencia and await self._decidir_pendencia(conversa, pendencia, texto, agora):
+            return  # a mensagem respondeu à pergunta de confirmação
         elif not texto:
             await self._dizer(conversa, Autor.SISTEMA, SO_TEXTO)
         elif _pede_uma_pessoa(texto):
@@ -179,6 +242,9 @@ class Atendimento:
             if mensagem.autor != Autor.SISTEMA
         ][-regras.historico :]
         try:
+            disponiveis = oferecidas(await self._ferramentas.listar()) if self._ferramentas else []
+            if disponiveis:
+                return await self._com_ferramentas(conversa, pergunta, falas, disponiveis)
             resposta = await responder(
                 pergunta, self._buscar, self._llm, regras.k, regras.score_minimo, falas
             )
@@ -190,15 +256,119 @@ class Atendimento:
         texto = sem_citacoes(resposta.texto, resposta.fontes)
         if resposta.fontes and texto and resposta.texto.strip() != SEM_RESPOSTA:
             await self._dizer(conversa, Autor.AGENTE, texto, resposta.fontes)
-            if conversa.sem_resposta:
-                await _fora(self._repositorio.mudar, conversa.id, Situacao.COM_AGENTE, 0)
+            await self._zerar(conversa)
             return
+        await self._nao_soube(conversa, NAO_SEI)
+
+    async def _com_ferramentas(self, conversa: Conversa, pergunta: str, falas, disponiveis) -> None:
+        """O laço de ferramentas (ADR 0012). Erros de rede e do modelo sobem para _responder."""
+        regras, agora = self._regras, self._agora()
+        hoje = agora.astimezone(ZoneInfo(regras.fuso)).date()
+        # A busca no acervo continua sendo o passo fixo de antes: o modelo recebe os trechos.
+        fontes = await buscar_fontes(pergunta, self._buscar, regras.k, regras.score_minimo, falas)
+        desfecho = await conduzir(
+            pergunta,
+            fontes,
+            falas,
+            self._llm,
+            self._ferramentas,
+            disponiveis,
+            conversa.id,
+            agora,
+            hoje,
+        )
+        if isinstance(desfecho, Pedida):
+            # Guarda antes de perguntar: o "sim" que chegar depois precisa encontrar a pendência.
+            await _fora(self._repositorio.guardar_pendencia, conversa.id, desfecho.pendencia)
+            log.info(
+                "Conversa %s: %s aguarda confirmação.", conversa.id, desfecho.pendencia.ferramenta
+            )
+            # Só o texto fixo: o que o modelo escreveu junto com o pedido não vai ao cliente.
+            try:
+                await self._dizer(conversa, Autor.AGENTE, desfecho.pergunta)
+            except BaseException:
+                # O cliente não viu a pergunta: um "ok" solto depois não pode executar nada.
+                await _fora(self._repositorio.tomar_pendencia, conversa.id)
+                raise
+            await self._zerar(conversa)
+            return
+        if isinstance(desfecho, Esgotada):
+            log.warning("Conversa %s: limite de chamadas de ferramenta atingido.", conversa.id)
+            await self._nao_soube(conversa, NAO_CONSEGUI)
+            return
+        texto = sem_citacoes(desfecho.texto, desfecho.fontes)
+        if texto and desfecho.texto.strip() != SEM_RESPOSTA:
+            await self._dizer(conversa, Autor.AGENTE, texto, desfecho.fontes)
+            await self._zerar(conversa)
+            return
+        await self._nao_soube(conversa, NAO_SEI)
+
+    async def _decidir_pendencia(
+        self, conversa: Conversa, pendencia: Pendencia, texto: str, agora: datetime
+    ) -> bool:
+        """Confirma ou desiste da ação pendente. False: a mensagem segue o caminho normal.
+
+        Quem decide é o código, comparando a mensagem inteira: "sim, mas cancele o do número X"
+        não é confirmação. A pendência já saiu do repositório: nada roda duas vezes.
+        """
+        if agora - pendencia.criada_em > timedelta(minutes=self._regras.confirmacao_minutos):
+            return False
+        resposta = _normal(texto)
+        if pendencia.ferramenta == "cancelar_agendamento" and resposta in {"cancela", "cancelar"}:
+            return False  # num cancelamento, "cancela" não é um "não": segue o caminho normal
+        if resposta in _NEGACOES:
+            await self._dizer(conversa, Autor.AGENTE, NADA_FEITO)
+            return True
+        if resposta not in _CONFIRMACOES or self._ferramentas is None:
+            return False
+        try:
+            feita = await executar(pendencia, self._ferramentas, conversa.id, agora)
+        except ResultadoDesconhecido:
+            # O pedido saiu e a resposta se perdeu: a ação pode ter acontecido. Nada de "tente
+            # de novo" (poderia marcar duas vezes): a equipe confere e responde.
+            log.error(
+                "Conversa %s: %s com resultado desconhecido.", conversa.id, pendencia.ferramenta
+            )
+            desconhecido = "resultado desconhecido, conferir"
+            await self._registrar_acao(conversa, registro(pendencia, agora, desconhecido))
+            await self._transferir(conversa, SEM_CONFIRMACAO)
+            return True
+        except (ErroDeBusca, ArgumentoInvalido) as erro:
+            log.error(
+                "Falha ao executar %s na conversa %s: %s",
+                pendencia.ferramenta,
+                conversa.id,
+                type(erro).__name__,
+            )
+            if isinstance(erro, ErroDeBusca):
+                falha = "não executada: o pedido não chegou ao servidor de ferramentas"
+            else:
+                falha = "não executada: a pendência guardada não confere"
+            await self._registrar_acao(conversa, registro(pendencia, agora, falha))
+            await self._dizer(conversa, Autor.SISTEMA, PROBLEMA)
+            return True
+        log.info("Conversa %s: %s executada.", conversa.id, pendencia.ferramenta)
+        # Registra antes de avisar: se o envio falhar, a equipe ainda vê o que foi feito.
+        await self._registrar_acao(conversa, feita.registro)
+        await self._dizer(conversa, Autor.AGENTE, feita.texto)
+        return True
+
+    async def _registrar_acao(self, conversa: Conversa, texto: str) -> None:
+        """Mensagem de sistema só para a equipe: não vai ao cliente nem ao modelo."""
+        mensagem = Mensagem(Autor.SISTEMA, texto, self._agora())
+        await _fora(self._repositorio.registrar, conversa.id, mensagem)
+
+    async def _zerar(self, conversa: Conversa) -> None:
+        if conversa.sem_resposta:
+            await _fora(self._repositorio.mudar, conversa.id, Situacao.COM_AGENTE, 0)
+
+    async def _nao_soube(self, conversa: Conversa, aviso: str) -> None:
         seguidas = conversa.sem_resposta + 1
-        if seguidas >= regras.transferir_apos:
+        if seguidas >= self._regras.transferir_apos:
             await self._transferir(conversa, NAO_SEI_TRANSFERIDA)
         else:
             await _fora(self._repositorio.mudar, conversa.id, Situacao.COM_AGENTE, seguidas)
-            await self._dizer(conversa, Autor.AGENTE, NAO_SEI)
+            await self._dizer(conversa, Autor.AGENTE, aviso)
 
     async def _receber_arquivo(self, conversa: Conversa, midia: Midia, agora: datetime) -> None:
         """Guarda o arquivo e passa a conversa à equipe, porque o virtual não lê o conteúdo.
@@ -284,6 +454,8 @@ class Atendimento:
     async def responder_como_equipe(self, id: str, texto: str) -> Mensagem:
         """Alguém da equipe responde ao cliente. A partir daí o virtual fica calado."""
         conversa = await _fora(self._obter, id)
+        # A equipe assumiu: uma ação que esperava o "sim" do cliente não vale mais.
+        await _fora(self._repositorio.tomar_pendencia, id)
         mensagem = await self._dizer(conversa, Autor.HUMANO, texto)
         await _fora(self._repositorio.mudar, id, Situacao.COM_HUMANO, 0)
         return mensagem
@@ -301,7 +473,11 @@ class Atendimento:
 
     def limpar(self) -> int:
         """Apaga o que passou do prazo de guarda. Devolve quantas conversas saíram inteiras."""
-        prazo = self._agora() - timedelta(days=self._regras.retencao_dias)
+        agora = self._agora()
+        # A pendência vencida já não vale; aqui ela sai do banco de vez.
+        vencidas = agora - timedelta(minutes=self._regras.confirmacao_minutos)
+        self._repositorio.apagar_pendencias(vencidas)
+        prazo = agora - timedelta(days=self._regras.retencao_dias)
         return self._repositorio.apagar_antigas(prazo)
 
     def _obter(self, id: str) -> Conversa:
@@ -338,6 +514,16 @@ _PESSOA = re.compile(
     r"\b(atendente|humano|humana|falar com (alguem|uma pessoa|um funcionario|o dono|a dona)"
     r"|pessoa (de verdade|real))\b"
 )
+# Comparadas com a mensagem inteira, já normalizada. "Sim, e cancele o outro" não confirma.
+_CONFIRMACOES = {
+    "sim", "s", "confirmo", "confirma", "confirmado", "pode", "pode sim", "pode ser",
+    "pode confirmar", "ok", "okay", "isso", "isso mesmo", "sim pode", "sim confirmo",
+    "sim por favor", "claro", "certo", "beleza", "fechado",
+}  # fmt: skip
+_NEGACOES = {
+    "nao", "n", "cancela", "cancelar", "deixa", "deixa pra la", "deixa para la", "nao quero",
+    "desisto", "esquece", "nao obrigado", "nao obrigada",
+}  # fmt: skip
 _SAUDACOES = {"oi", "oie", "ola", "opa", "bom dia", "boa tarde", "boa noite", "e ai", "tudo bem"}
 _AGRADECIMENTOS = {"obrigado", "obrigada", "obg", "valeu", "muito obrigado", "muito obrigada"}
 
