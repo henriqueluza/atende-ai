@@ -12,7 +12,14 @@ from datetime import datetime
 import httpx
 import pytest
 from mcp import Client
-from mcp_server.agenda import Agenda, AgendaMemoria, ErroDaAgenda, Limites, SituacaoDaCobranca
+from mcp_server.agenda import (
+    Agenda,
+    AgendaMemoria,
+    ErroDaAgenda,
+    Limites,
+    Notificado,
+    SituacaoDaCobranca,
+)
 from mcp_server.agenda_postgres import AgendaPostgres
 from mcp_server.catalogo import ler_catalogo
 from mcp_server.cobranca import (
@@ -337,6 +344,27 @@ def test_cobrar_e_cancelar_ao_mesmo_tempo_nao_deixa_cobranca_pendente(no_banco, 
 
     situacoes = [c.situacao for c in no_banco.do_cliente(CLIENTE_A)]
     assert situacoes in ([], [SituacaoDaCobranca.CANCELADA])
+
+
+@pytest.mark.parametrize("rodada", range(5))
+def test_pagar_e_cancelar_ao_mesmo_tempo_termina_consistente(no_banco, rodada):
+    """Em qualquer ordem, o horário fica cancelado e a cobrança, paga (para a equipe devolver)."""
+    agenda = no_banco.agenda
+    agendamento = _marcar(agenda, hora=9 + rodada)
+    cobranca = no_banco.gerar(CLIENTE_A, agendamento).cobranca
+
+    pagou, cancelou = _ao_mesmo_tempo(
+        [
+            lambda: no_banco.armazem.registrar_pagamento(cobranca.id, 5000, agenda.agora()),
+            lambda: agenda.cancelar(CLIENTE_A, agendamento),
+        ]
+    )
+
+    assert pagou is Notificado.PAGA_AGORA
+    assert cancelou.situacao.value == "cancelado"
+    [depois] = no_banco.do_cliente(CLIENTE_A)
+    assert depois.situacao is SituacaoDaCobranca.PAGA
+    assert agenda.agendamentos(CLIENTE_A) == []
 
 
 # --- Montagem pelo ambiente ------------------------------------------------------------------
