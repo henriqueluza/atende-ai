@@ -414,6 +414,14 @@ export function criarBackend(enderecos, buscarNaRede = fetch, tokens = {}) {
     },
 
     /**
+     * Horários e cobranças do cliente desta conversa (só leitura). Servidor de versão anterior,
+     * sem a rota, dá "ainda não oferece"; conversa inexistente, 404 com a frase do servidor.
+     */
+    async agendaDaConversa(id) {
+      return pedir('agente', `/conversas/${identificador(id, 'conversa')}/agenda`, { planejado: true });
+    },
+
+    /**
      * Baixa um arquivo que o cliente mandou, para o processo principal gravar onde a pessoa escolher.
      * Não está na lista de operações da tela: os bytes nunca vão para o renderer.
      * Confere o tipo contra a lista fixa, o tamanho durante a leitura e a assinatura do conteúdo.
