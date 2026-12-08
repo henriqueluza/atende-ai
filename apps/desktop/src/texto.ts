@@ -104,6 +104,11 @@ export function diaDoHorario(texto: string, agora = new Date()): string {
   return dia.format(partes.data);
 }
 
+/** "15:00": só a hora de início, como chega (sem conversão de fuso). */
+export function horaDoHorario(texto: string): string {
+  return partesDoHorario(texto)?.hora ?? '–';
+}
+
 /** "10:00 às 12:00" (um traço se algum dos dois não for horário). */
 export function faixaDoHorario(inicio: string, fim: string): string {
   const de = partesDoHorario(inicio);

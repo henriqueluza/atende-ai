@@ -145,7 +145,7 @@ export type SituacaoDoHorario = 'marcado' | 'cancelado';
 /** Situação de uma cobrança. Só vira "paga" quando o provedor avisa (ADR 0012). */
 export type SituacaoDaCobranca = 'pendente' | 'paga' | 'cancelada';
 
-/** Um horário do cliente desta conversa. Somente leitura no aplicativo. */
+/** Um horário do cliente desta conversa. O servidor só manda os futuros e marcados. Somente leitura. */
 export interface HorarioDoCliente {
   id: string;
   servico: string;
@@ -164,6 +164,13 @@ export interface CobrancaDoCliente {
   /** Em centavos, sempre inteiro. */
   valorCentavos: number;
   situacao: SituacaoDaCobranca;
+  /**
+   * Início do horário da cobrança (AAAA-MM-DDTHH:MM, fuso do negócio), mesmo que ele não esteja
+   * na lista de horários (cancelado ou já passado). null: servidor que ainda não manda o campo.
+   */
+  inicio: string | null;
+  /** Situação do horário da cobrança. null: servidor que ainda não manda o campo (não se afirma nada). */
+  agendamentoSituacao: SituacaoDoHorario | null;
 }
 
 /**

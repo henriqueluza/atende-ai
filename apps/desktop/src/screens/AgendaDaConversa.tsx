@@ -9,7 +9,7 @@ import type {
   SituacaoDaCobranca,
   SituacaoDoHorario,
 } from '../api';
-import { diaDoHorario, faixaDoHorario, reais } from '../texto';
+import { diaDoHorario, faixaDoHorario, horaDoHorario, reais } from '../texto';
 
 const NOME_DO_HORARIO: Record<SituacaoDoHorario, string> = { marcado: 'Marcado', cancelado: 'Cancelado' };
 const CLASSE_DO_HORARIO: Record<SituacaoDoHorario, string> = { marcado: 'pilula pos', cancelado: 'pilula' };
@@ -22,32 +22,48 @@ const CLASSE_DA_COBRANCA: Record<SituacaoDaCobranca, string> = {
 
 export type LinhaDaAgenda =
   | { tipo: 'horario'; horario: HorarioDoCliente; cobrancas: CobrancaDoCliente[]; devolver: number }
-  | { tipo: 'cobranca'; cobranca: CobrancaDoCliente };
+  | { tipo: 'cobranca'; cobranca: CobrancaDoCliente; devolver: number };
 
 /**
- * As linhas que a tela mostra: cada horário com as suas cobranças embaixo, e as cobranças sem
- * horário na lista no fim. Horário cancelado com cobrança paga vem primeiro: é dinheiro a devolver.
- * Depois, os outros horários em ordem de data. Totais saem daqui, nunca são contados à parte.
+ * Dinheiro a devolver: cobrança paga cujo horário o servidor diz que foi cancelado. Sai só da
+ * cobrança, porque a lista de horários traz apenas os futuros e marcados. Situação desconhecida
+ * (null, servidor antigo) não afirma nada: a cobrança paga aparece sem destaque.
+ */
+export const aDevolver = (c: CobrancaDoCliente) => c.situacao === 'paga' && c.agendamentoSituacao === 'cancelado';
+
+const somaADevolver = (cobrancas: CobrancaDoCliente[]) =>
+  cobrancas.reduce((soma, c) => soma + (aDevolver(c) ? c.valorCentavos : 0), 0);
+
+/**
+ * As linhas que a tela mostra: cada horário marcado com as suas cobranças embaixo, e as cobranças
+ * cujo horário não está na lista (cancelado, já passado ou sem horário) em linha própria.
+ * O que tem dinheiro a devolver vem primeiro; depois os horários e as outras cobranças, por data.
+ * Totais saem daqui, nunca são contados à parte.
  */
 export function linhasDaAgenda(agenda: AgendaDaConversa): LinhaDaAgenda[] {
   const ids = new Set(agenda.agendamentos.map((h) => h.id));
   const horarios: LinhaDaAgenda[] = agenda.agendamentos.map((horario) => {
     const cobrancas = agenda.cobrancas.filter((c) => c.agendamento === horario.id);
-    const pagas = horario.situacao === 'cancelado' ? cobrancas.filter((c) => c.situacao === 'paga') : [];
-    return { tipo: 'horario', horario, cobrancas, devolver: pagas.reduce((soma, c) => soma + c.valorCentavos, 0) };
+    return { tipo: 'horario', horario, cobrancas, devolver: somaADevolver(cobrancas) };
   });
-  const aDevolver = (l: LinhaDaAgenda) => (l.tipo === 'horario' && l.devolver > 0 ? 1 : 0);
-  const inicio = (l: LinhaDaAgenda) => (l.tipo === 'horario' ? l.horario.inicio : '');
-  horarios.sort((a, b) => aDevolver(b) - aDevolver(a) || inicio(a).localeCompare(inicio(b)));
   const avulsas: LinhaDaAgenda[] = agenda.cobrancas
     .filter((c) => c.agendamento === null || !ids.has(c.agendamento))
-    .map((cobranca) => ({ tipo: 'cobranca', cobranca }));
-  return [...horarios, ...avulsas];
+    .map((cobranca) => ({ tipo: 'cobranca', cobranca, devolver: somaADevolver([cobranca]) }));
+  const ordem = (l: LinhaDaAgenda) => [
+    l.devolver > 0 ? 0 : 1,
+    l.tipo === 'horario' ? 0 : 1,
+    // Sem horário informado, por último: "~" vem depois de qualquer dígito.
+    (l.tipo === 'horario' ? l.horario.inicio : l.cobranca.inicio) ?? '~',
+  ] as const;
+  return [...horarios, ...avulsas].sort((a, b) => {
+    const [x, y] = [ordem(a), ordem(b)];
+    // AAAA-MM-DDTHH:MM compara como texto, sem locale (que poria "~" antes dos dígitos).
+    return x[0] - y[0] || x[1] - y[1] || (x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0);
+  });
 }
 
-/** Horário cancelado com cobrança paga: quanto a equipe precisa devolver, somado das linhas. */
-export const totalADevolver = (linhas: LinhaDaAgenda[]) =>
-  linhas.reduce((soma, l) => soma + (l.tipo === 'horario' ? l.devolver : 0), 0);
+/** Quanto a equipe precisa devolver, somado das linhas. */
+export const totalADevolver = (linhas: LinhaDaAgenda[]) => linhas.reduce((soma, l) => soma + l.devolver, 0);
 
 /** Igual o bastante para não redesenhar na atualização de 5 em 5 segundos. */
 export const mesmaAgenda = (a: AgendaDaConversa, b: AgendaDaConversa) => JSON.stringify(a) === JSON.stringify(b);
@@ -124,12 +140,33 @@ export function PainelDaAgenda({
             linha.tipo === 'horario' ? (
               <LinhaDoHorario key={`h-${linha.horario.id}`} {...linha} />
             ) : (
-              <LinhaDaCobrancaAvulsa key={`c-${linha.cobranca.id}`} cobranca={linha.cobranca} />
+              <LinhaDaCobrancaAvulsa key={`c-${linha.cobranca.id}`} {...linha} />
             ),
           )}
         </ul>
       </section>
     </>
+  );
+}
+
+function AvisoDeDevolucao({ valor }: { valor: number }) {
+  return (
+    <p className="devolver">
+      <CircleAlert aria-hidden="true" />
+      <span>
+        <strong>Devolver {reais(valor)} ao cliente.</strong> O horário foi cancelado e a cobrança já estava paga.
+      </span>
+    </p>
+  );
+}
+
+function LinhaDaCobranca({ cobranca }: { cobranca: CobrancaDoCliente }) {
+  return (
+    <p className="cobranca-do-horario">
+      <span>Cobrança</span>
+      <span className="valor num">{reais(cobranca.valorCentavos)}</span>
+      <span className={CLASSE_DA_COBRANCA[cobranca.situacao]}>{NOME_DA_COBRANCA[cobranca.situacao]}</span>
+    </p>
   );
 }
 
@@ -145,38 +182,38 @@ function LinhaDoHorario({ horario, cobrancas, devolver }: Omit<Extract<LinhaDaAg
           <span>{faixaDoHorario(horario.inicio, horario.fim)}</span>
         </p>
         {cobrancas.map((cobranca) => (
-          <p className="cobranca-do-horario" key={cobranca.id}>
-            <span>Cobrança</span>
-            <span className="valor num">{reais(cobranca.valorCentavos)}</span>
-            <span className={CLASSE_DA_COBRANCA[cobranca.situacao]}>{NOME_DA_COBRANCA[cobranca.situacao]}</span>
-          </p>
+          <LinhaDaCobranca key={cobranca.id} cobranca={cobranca} />
         ))}
-        {devolver > 0 && (
-          <p className="devolver">
-            <CircleAlert aria-hidden="true" />
-            <span>
-              <strong>Devolver {reais(devolver)} ao cliente.</strong> O horário foi cancelado e a cobrança já estava paga.
-            </span>
-          </p>
-        )}
+        {devolver > 0 && <AvisoDeDevolucao valor={devolver} />}
       </div>
       <span className={CLASSE_DO_HORARIO[horario.situacao]}>{NOME_DO_HORARIO[horario.situacao]}</span>
     </li>
   );
 }
 
-function LinhaDaCobrancaAvulsa({ cobranca }: { cobranca: CobrancaDoCliente }) {
+/** Cobrança cujo horário não está na lista: cancelado, já passado, ou de servidor que não diz. */
+function LinhaDaCobrancaAvulsa({ cobranca, devolver }: Omit<Extract<LinhaDaAgenda, { tipo: 'cobranca' }>, 'tipo'>) {
+  const situacao = cobranca.agendamentoSituacao;
   return (
-    <li className="item-agenda" data-tipo="cobranca">
+    <li className="item-agenda" data-tipo="cobranca" data-situacao={situacao ?? undefined} data-devolver={devolver > 0 || undefined}>
       <Receipt aria-hidden="true" />
       <div className="agenda-texto">
         <p className="nome">{cobranca.servico}</p>
         <p className="detalhes">
-          <span>Cobrança sem horário nesta lista</span>
-          <span className="valor num">{reais(cobranca.valorCentavos)}</span>
+          {cobranca.inicio ? (
+            <>
+              <time dateTime={cobranca.inicio}>{diaDoHorario(cobranca.inicio)}</time>
+              <span>{horaDoHorario(cobranca.inicio)}</span>
+            </>
+          ) : (
+            <span>Sem horário informado</span>
+          )}
         </p>
+        <LinhaDaCobranca cobranca={cobranca} />
+        {devolver > 0 && <AvisoDeDevolucao valor={devolver} />}
       </div>
-      <span className={CLASSE_DA_COBRANCA[cobranca.situacao]}>{NOME_DA_COBRANCA[cobranca.situacao]}</span>
+      {/* Situação do horário só quando o servidor diz; sem ela, nada é afirmado. */}
+      {situacao && <span className={CLASSE_DO_HORARIO[situacao]}>{NOME_DO_HORARIO[situacao]}</span>}
     </li>
   );
 }

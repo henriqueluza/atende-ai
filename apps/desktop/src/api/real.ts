@@ -177,6 +177,12 @@ export function lerCobranca(bruto: unknown): CobrancaDoCliente | null {
     servico: c.servico,
     valorCentavos: valor,
     situacao: c.situacao as SituacaoDaCobranca,
+    // Campos que cresceram no contrato: fora dele (ou ausentes, em servidor antigo) viram null,
+    // sem descartar a cobrança. null nunca é lido como "cancelado".
+    inicio: horarioValido(c.inicio) ? c.inicio : null,
+    agendamentoSituacao: SITUACOES_DO_HORARIO.includes(c.agendamento_situacao as SituacaoDoHorario)
+      ? (c.agendamento_situacao as SituacaoDoHorario)
+      : null,
   };
 }
 

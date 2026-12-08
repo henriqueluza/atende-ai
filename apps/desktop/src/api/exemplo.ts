@@ -178,18 +178,23 @@ function conversasIniciais(agora: number): Conversa[] {
   ];
 }
 
-/** "AAAA-MM-DDTHH:MM" do próximo dia da semana pedido (0 = domingo), como o servidor MCP devolve. */
-function proximo(agora: number, diaDaSemana: number, hora: number, minuto = 0): string {
+/**
+ * "AAAA-MM-DDTHH:MM" do próximo dia da semana pedido (0 = domingo), como o servidor MCP devolve.
+ * Com `semanas` negativo, o da semana anterior: um horário que já passou.
+ */
+function proximo(agora: number, diaDaSemana: number, hora: number, minuto = 0, semanas = 0): string {
   const dia = new Date(agora);
-  dia.setDate(dia.getDate() + (((diaDaSemana - dia.getDay() + 7) % 7) || 7));
+  dia.setDate(dia.getDate() + (((diaDaSemana - dia.getDay() + 7) % 7) || 7) + 7 * semanas);
   const dois = (n: number) => String(n).padStart(2, '0');
   return `${dia.getFullYear()}-${dois(dia.getMonth() + 1)}-${dois(dia.getDate())}T${dois(hora)}:${dois(minuto)}`;
 }
 
 /**
- * Horários e cobranças do salão, por conversa. Uma com horário marcado e cobrança pendente, uma
- * com cobrança paga e uma com o horário cancelado depois de pago (a equipe precisa devolver).
- * As outras conversas não têm nada: a tela não mostra seção nenhuma.
+ * Horários e cobranças do salão, por conversa, como o servidor manda: a lista de horários só traz
+ * os futuros e marcados; o horário cancelado ou que já passou só aparece pela cobrança (com o
+ * início e a situação dele). Uma conversa com horário marcado e cobrança pendente (e uma cobrança
+ * paga de um horário que já passou), uma com cobrança paga e uma com o horário cancelado depois
+ * de pago (a equipe precisa devolver). As outras não têm nada: a tela não mostra seção nenhuma.
  */
 function agendasIniciais(agora: number): Record<string, AgendaDaConversa> {
   const conversa = (numero: number) => `00000000-0000-4000-9000-${String(numero).padStart(12, '0')}`;
@@ -198,30 +203,35 @@ function agendasIniciais(agora: number): Record<string, AgendaDaConversa> {
   const SABADO = 6;
   const QUARTA = 3;
   const SEXTA = 5;
+  const coloracao = proximo(agora, SABADO, 10);
+  const mecha = proximo(agora, QUARTA, 9, 30);
+  const escovaPassada = proximo(agora, SABADO, 14, 0, -2);
+  const corteCancelado = proximo(agora, SEXTA, 15);
   return {
     // A cliente da coloração de sábado: o sinal já foi pago.
     [conversa(1)]: {
       disponivel: true,
-      agendamentos: [
-        { id: horario(1), servico: 'Coloração', inicio: proximo(agora, SABADO, 10), fim: proximo(agora, SABADO, 12), situacao: 'marcado' },
+      agendamentos: [{ id: horario(1), servico: 'Coloração', inicio: coloracao, fim: proximo(agora, SABADO, 12), situacao: 'marcado' }],
+      cobrancas: [
+        { id: cobranca(1), agendamento: horario(1), servico: 'Coloração', valorCentavos: 16_000, situacao: 'paga', inicio: coloracao, agendamentoSituacao: 'marcado' },
       ],
-      cobrancas: [{ id: cobranca(1), agendamento: horario(1), servico: 'Coloração', valorCentavos: 16_000, situacao: 'paga' }],
     },
-    // O teste de mecha sem amônia, marcado pela equipe: a cobrança ainda não foi paga.
+    // O teste de mecha sem amônia, marcado pela equipe e ainda não pago; e a escova de duas semanas atrás, paga.
     [conversa(3)]: {
       disponivel: true,
-      agendamentos: [
-        { id: horario(2), servico: 'Teste de mecha', inicio: proximo(agora, QUARTA, 9, 30), fim: proximo(agora, QUARTA, 10), situacao: 'marcado' },
+      agendamentos: [{ id: horario(2), servico: 'Teste de mecha', inicio: mecha, fim: proximo(agora, QUARTA, 10), situacao: 'marcado' }],
+      cobrancas: [
+        { id: cobranca(2), agendamento: horario(2), servico: 'Teste de mecha', valorCentavos: 2_500, situacao: 'pendente', inicio: mecha, agendamentoSituacao: 'marcado' },
+        { id: cobranca(4), agendamento: horario(4), servico: 'Escova', valorCentavos: 5_000, situacao: 'paga', inicio: escovaPassada, agendamentoSituacao: 'marcado' },
       ],
-      cobrancas: [{ id: cobranca(2), agendamento: horario(2), servico: 'Teste de mecha', valorCentavos: 2_500, situacao: 'pendente' }],
     },
-    // Pagou o corte e depois cancelou: o dinheiro precisa ser devolvido.
+    // Pagou o corte e depois cancelou: o horário saiu da lista e o dinheiro precisa ser devolvido.
     [conversa(5)]: {
       disponivel: true,
-      agendamentos: [
-        { id: horario(3), servico: 'Corte feminino', inicio: proximo(agora, SEXTA, 15), fim: proximo(agora, SEXTA, 16), situacao: 'cancelado' },
+      agendamentos: [],
+      cobrancas: [
+        { id: cobranca(3), agendamento: horario(3), servico: 'Corte feminino', valorCentavos: 8_000, situacao: 'paga', inicio: corteCancelado, agendamentoSituacao: 'cancelado' },
       ],
-      cobrancas: [{ id: cobranca(3), agendamento: horario(3), servico: 'Corte feminino', valorCentavos: 8_000, situacao: 'paga' }],
     },
   };
 }

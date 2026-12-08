@@ -5,17 +5,18 @@ import { describe, expect, it } from 'vitest';
 
 // @ts-expect-error módulo JavaScript do processo principal, sem tipos
 import { criarBackend } from '../electron/backend.mjs';
-import { ErroDoServidor, type AgendaDaConversa } from '../src/api';
+import { ErroDoServidor, type AgendaDaConversa, type CobrancaDoCliente } from '../src/api';
 import { criarServidorDeExemplo } from '../src/api/exemplo';
 import { criarServidorReal, horarioValido, lerAgenda, lerCobranca, lerHorario, type Ponte } from '../src/api/real';
 import {
   HorariosECobrancas,
   PainelDaAgenda,
+  aDevolver,
   linhasDaAgenda,
   mesmaAgenda,
   totalADevolver,
 } from '../src/screens/AgendaDaConversa';
-import { diaDoHorario, faixaDoHorario, reais } from '../src/texto';
+import { diaDoHorario, faixaDoHorario, horaDoHorario, reais } from '../src/texto';
 
 const CONVERSA = '00000000-0000-4000-9000-000000000001';
 const H1 = '00000000-0000-4000-b000-000000000001';
@@ -24,19 +25,26 @@ const H3 = '00000000-0000-4000-b000-000000000003';
 // Obviamente falso: nunca um código de pagamento de verdade.
 const PIX_FALSO = 'PIX-DE-MENTIRA-0000';
 
-/** Como o serviço do agente responde (nomes do JSON, em snake_case). */
+/**
+ * Como o serviço do agente responde (nomes do JSON, em snake_case). A lista de horários só traz os
+ * futuros e marcados; o horário cancelado (H2) e o que já passou só aparecem pela cobrança.
+ */
 const RESPOSTA = {
   disponivel: true,
   agendamentos: [
     { id: H1, servico: 'Coloração', inicio: '2026-12-12T10:00', fim: '2026-12-12T12:00', situacao: 'marcado' },
-    { id: H2, servico: 'Corte feminino', inicio: '2026-12-11T15:00', fim: '2026-12-11T16:00', situacao: 'cancelado' },
     { id: H3, servico: 'Escova', inicio: '2026-12-09T09:00', fim: '2026-12-09T09:45', situacao: 'marcado' },
   ],
   cobrancas: [
-    { id: 'c1', agendamento: H1, servico: 'Coloração', valor_centavos: 16_000, situacao: 'pendente', pix_copia_e_cola: PIX_FALSO },
-    { id: 'c2', agendamento: H2, servico: 'Corte feminino', valor_centavos: 8_000, situacao: 'paga' },
+    { id: 'c1', agendamento: H1, servico: 'Coloração', valor_centavos: 16_000, situacao: 'pendente', inicio: '2026-12-12T10:00', agendamento_situacao: 'marcado', pix_copia_e_cola: PIX_FALSO },
+    // paga de um horário cancelado, que não está na lista de horários: tem de destacar
+    { id: 'c2', agendamento: H2, servico: 'Corte feminino', valor_centavos: 8_000, situacao: 'paga', inicio: '2026-12-11T15:00', agendamento_situacao: 'cancelado' },
+    // servidor que ainda não manda os campos novos
     { id: 'c3', agendamento: null, servico: 'Hidratação', valor_centavos: 7_000, situacao: 'cancelada' },
-    { id: 'c4', agendamento: 'horario-que-nao-esta-na-lista', servico: 'Manicure', valor_centavos: 3_500, situacao: 'paga' },
+    // horário que já passou
+    { id: 'c4', agendamento: 'horario-que-ja-passou', servico: 'Manicure', valor_centavos: 3_500, situacao: 'paga', inicio: '2026-11-20T11:00', agendamento_situacao: 'marcado' },
+    // paga, com a situação do horário desconhecida: sem destaque
+    { id: 'c5', agendamento: 'horario-antigo', servico: 'Pedicure', valor_centavos: 4_000, situacao: 'paga', inicio: null, agendamento_situacao: null },
   ],
 };
 const AGENDA = lerAgenda(RESPOSTA)!;
@@ -121,8 +129,16 @@ describe('agendaDaConversa (cliente da tela)', () => {
     const agenda = await servidor.agendaDaConversa(CONVERSA);
     expect(chamadas).toEqual([['agendaDaConversa', CONVERSA]]);
     expect(agenda.disponivel).toBe(true);
-    expect(agenda.agendamentos).toHaveLength(3);
-    expect(agenda.cobrancas[0]).toEqual({ id: 'c1', agendamento: H1, servico: 'Coloração', valorCentavos: 16_000, situacao: 'pendente' });
+    expect(agenda.agendamentos).toHaveLength(2);
+    expect(agenda.cobrancas[0]).toEqual({
+      id: 'c1',
+      agendamento: H1,
+      servico: 'Coloração',
+      valorCentavos: 16_000,
+      situacao: 'pendente',
+      inicio: '2026-12-12T10:00',
+      agendamentoSituacao: 'marcado',
+    });
     expect(JSON.stringify(agenda)).not.toContain(PIX_FALSO);
     expect(JSON.stringify(agenda)).not.toContain('pix');
   });
@@ -197,41 +213,60 @@ describe('agendaDaConversa (cliente da tela)', () => {
     }
   });
 
+  it('início e situação do horário da cobrança: lidos quando estão no contrato, null quando não (a cobrança fica)', () => {
+    const base = RESPOSTA.cobrancas[1];
+    expect(lerCobranca(base)).toMatchObject({ inicio: '2026-12-11T15:00', agendamentoSituacao: 'cancelado' });
+    // servidor que ainda não manda os campos
+    const { inicio: _i, agendamento_situacao: _s, ...antigo } = base;
+    expect(lerCobranca(antigo)).toMatchObject({ id: 'c2', inicio: null, agendamentoSituacao: null });
+    for (const inicio of ['2026-02-31T10:00', '2026-12-11T24:00', '2026-12-11T15:00:00', '2026-12-11T15:00Z', 'sexta', 20261211, '']) {
+      expect(lerCobranca({ ...base, inicio })).toMatchObject({ id: 'c2', inicio: null });
+    }
+    for (const situacao of ['CANCELADO', 'remarcado', 'paga', true, 1, '']) {
+      expect(lerCobranca({ ...base, agendamento_situacao: situacao })).toMatchObject({ id: 'c2', agendamentoSituacao: null });
+    }
+    expect(lerCobranca({ ...base, agendamento_situacao: 'marcado' })).toMatchObject({ agendamentoSituacao: 'marcado' });
+  });
+
   it('um item ruim não derruba a lista: só ele sai', () => {
     const agenda = lerAgenda({
       ...RESPOSTA,
       agendamentos: [...RESPOSTA.agendamentos, { id: 'x', servico: 'Corte', inicio: 'amanhã', fim: 'depois', situacao: 'marcado' }],
       cobrancas: [...RESPOSTA.cobrancas, { id: 'y', servico: 'Corte', valor_centavos: 'muito', situacao: 'paga' }],
     })!;
-    expect(agenda.agendamentos.map((h) => h.id)).toEqual([H1, H2, H3]);
-    expect(agenda.cobrancas.map((c) => c.id)).toEqual(['c1', 'c2', 'c3', 'c4']);
+    expect(agenda.agendamentos.map((h) => h.id)).toEqual([H1, H3]);
+    expect(agenda.cobrancas.map((c) => c.id)).toEqual(['c1', 'c2', 'c3', 'c4', 'c5']);
   });
 });
 
 // --- Linhas, valores e datas ---
 
 describe('linhas da agenda', () => {
-  it('cada horário leva as suas cobranças; cancelado e pago vem primeiro; avulsas no fim', () => {
+  it('cada horário leva as suas cobranças; a cobrança a devolver vem primeiro; as outras sem horário na lista, por data, no fim', () => {
     const linhas = linhasDaAgenda(AGENDA);
-    expect(linhas.map((l) => (l.tipo === 'horario' ? l.horario.id : l.cobranca.id))).toEqual([H2, H3, H1, 'c3', 'c4']);
-    const corte = linhas[0];
-    expect(corte).toMatchObject({ tipo: 'horario', devolver: 8_000 });
-    expect(corte.tipo === 'horario' && corte.cobrancas.map((c) => c.id)).toEqual(['c2']);
+    expect(linhas.map((l) => (l.tipo === 'horario' ? l.horario.id : l.cobranca.id))).toEqual(['c2', H3, H1, 'c4', 'c3', 'c5']);
+    const coloracao = linhas[2];
+    expect(coloracao.tipo === 'horario' && coloracao.cobrancas.map((c) => c.id)).toEqual(['c1']);
+    expect(linhas.map((l) => l.devolver)).toEqual([8_000, 0, 0, 0, 0, 0]);
     expect(totalADevolver(linhas)).toBe(8_000);
   });
 
-  it('horário marcado com cobrança paga, ou cancelado com cobrança pendente ou cancelada, não tem nada a devolver', () => {
+  it('o destaque sai só da cobrança: paga de horário cancelado, mesmo com o horário fora da lista', () => {
+    const cobranca = (c: Partial<CobrancaDoCliente>): CobrancaDoCliente => ({
+      id: 'x', agendamento: 'fora-da-lista', servico: 'Corte', valorCentavos: 4_500, situacao: 'paga', inicio: '2026-12-11T10:00', agendamentoSituacao: 'cancelado', ...c,
+    });
+    expect(aDevolver(cobranca({}))).toBe(true);
+    expect(aDevolver(cobranca({ agendamentoSituacao: null }))).toBe(false); // não se sabe: não afirma nada
+    expect(aDevolver(cobranca({ agendamentoSituacao: 'marcado' }))).toBe(false);
+    expect(aDevolver(cobranca({ situacao: 'pendente' }))).toBe(false);
+    expect(aDevolver(cobranca({ situacao: 'cancelada' }))).toBe(false);
+    const soCancelado: AgendaDaConversa = { disponivel: true, agendamentos: [], cobrancas: [cobranca({})] };
+    expect(totalADevolver(linhasDaAgenda(soCancelado))).toBe(4_500);
+    // horário na lista como marcado não muda o que a cobrança diz (e cancelado na lista sem a cobrança dizer, também não)
     const agenda: AgendaDaConversa = {
       disponivel: true,
-      agendamentos: [
-        { id: 'a', servico: 'Corte', inicio: '2026-12-10T10:00', fim: '2026-12-10T11:00', situacao: 'marcado' },
-        { id: 'b', servico: 'Corte', inicio: '2026-12-11T10:00', fim: '2026-12-11T11:00', situacao: 'cancelado' },
-      ],
-      cobrancas: [
-        { id: '1', agendamento: 'a', servico: 'Corte', valorCentavos: 4_500, situacao: 'paga' },
-        { id: '2', agendamento: 'b', servico: 'Corte', valorCentavos: 4_500, situacao: 'pendente' },
-        { id: '3', agendamento: 'b', servico: 'Corte', valorCentavos: 4_500, situacao: 'cancelada' },
-      ],
+      agendamentos: [{ id: 'b', servico: 'Corte', inicio: '2026-12-11T10:00', fim: '2026-12-11T11:00', situacao: 'cancelado' }],
+      cobrancas: [cobranca({ id: '1', agendamento: 'b', agendamentoSituacao: null })],
     };
     expect(totalADevolver(linhasDaAgenda(agenda))).toBe(0);
   });
@@ -246,6 +281,39 @@ describe('linhas da agenda', () => {
     expect(diaDoHorario('ontem', agora)).toBe('–');
     expect(faixaDoHorario('2026-12-10T23:30', '2026-12-10T23:59')).toBe('23:30 às 23:59');
     expect(faixaDoHorario('2026-12-10T10:00', 'x')).toBe('–');
+    expect(horaDoHorario('2026-12-10T07:05')).toBe('07:05');
+  });
+
+  it('dia e hora são o texto do negócio: o fuso do computador não muda o que aparece', () => {
+    const original = process.env.TZ;
+    const visto = (fuso: string) => {
+      process.env.TZ = fuso;
+      const agora = new Date(2026, 11, 8, 12);
+      return [
+        diaDoHorario('2026-12-10T23:30', agora),
+        diaDoHorario('2026-12-31T23:30', agora),
+        diaDoHorario('2026-12-01T00:15', agora),
+        faixaDoHorario('2026-12-10T23:30', '2026-12-10T23:59'),
+        horaDoHorario('2026-12-01T00:15'),
+        desenhar(),
+      ];
+    };
+    try {
+      const saoPaulo = visto('America/Sao_Paulo');
+      expect(saoPaulo.slice(0, 5)).toEqual(['qui., 10 de dez.', 'qui., 31 de dez.', 'ter., 1 de dez.', '23:30 às 23:59', '00:15']);
+      // Fusos dos dois extremos do planeta: +14 e -11 (a hora local de lá passaria a outro dia).
+      for (const fuso of ['Pacific/Kiritimati', 'Pacific/Pago_Pago', 'Asia/Tokyo', 'UTC']) {
+        expect(visto(fuso)).toEqual(saoPaulo);
+      }
+      // A troca de fuso vale de fato neste processo (senão o teste acima não provaria nada).
+      process.env.TZ = 'Pacific/Kiritimati';
+      expect(new Date(2026, 11, 10).getTimezoneOffset()).toBe(-840);
+      {
+      }
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
   });
 
   it('a atualização de 5 em 5 segundos só redesenha quando algo mudou', () => {
@@ -269,23 +337,40 @@ describe('horários e cobranças na conversa aberta', () => {
     expect(html).toContain('10:00 às 12:00');
     expect(html).toMatch(/R\$\s160,00/);
     for (const palavra of ['Marcado', 'Cancelado', 'Pendente', 'Paga', 'Cancelada']) expect(html).toContain(`>${palavra}<`);
-    expect(html).toContain('Cobrança sem horário nesta lista');
     expect(html).toContain('aria-expanded="true"');
-    // a contagem sai das linhas: 3 horários e 2 cobranças sem horário na lista
-    expect(html).toContain('<span class="conta num">5</span>');
+    // a contagem sai das linhas: 2 horários e 4 cobranças sem horário na lista
+    expect(html).toContain('<span class="conta num">6</span>');
   });
 
   it('cobrança paga de horário cancelado salta aos olhos: no cabeçalho e na linha, com o valor', () => {
     const html = desenhar();
     expect(html).toMatch(/class="pilula neg a-devolver num">Devolver R\$\s80,00</);
     expect(html).toMatch(/<strong>Devolver R\$\s80,00 ao cliente\.<\/strong> O horário foi cancelado e a cobrança já estava paga\./);
-    expect(html).toContain('data-devolver="true"');
+    expect(html.match(/data-devolver="true"/g)).toHaveLength(1);
+    // o horário cancelado não está na lista de horários: o dia e a hora vêm da cobrança
+    expect(html).toContain(`<time dateTime="2026-12-11T15:00">${diaDoHorario('2026-12-11T15:00')}</time><span>15:00</span>`);
     // ela vem antes das outras
     expect(html.indexOf('Corte feminino')).toBeLessThan(html.indexOf('Escova'));
   });
 
+  it('cobrança de horário que já passou mostra o dia e a hora dele, sem destaque', () => {
+    const html = desenhar();
+    const manicure = html.slice(html.indexOf('Manicure'), html.indexOf('</li>', html.indexOf('Manicure')));
+    expect(manicure).toContain(`<time dateTime="2026-11-20T11:00">${diaDoHorario('2026-11-20T11:00')}</time><span>11:00</span>`);
+    expect(manicure).toContain('>Paga<');
+    expect(manicure).not.toContain('Devolver');
+  });
+
+  it('paga com a situação do horário desconhecida (servidor antigo): aparece normal, sem destaque e sem afirmar nada do horário', () => {
+    const html = desenhar();
+    const pedicure = html.slice(html.lastIndexOf('<li', html.indexOf('Pedicure')), html.indexOf('</li>', html.indexOf('Pedicure')));
+    expect(pedicure).toContain('>Paga<');
+    expect(pedicure).toContain('Sem horário informado');
+    expect(pedicure).not.toMatch(/Devolver|Cancelado|Marcado|data-situacao|data-devolver/);
+  });
+
   it('sem nada a devolver, não há aviso de devolução', () => {
-    const semDevolver = lerAgenda({ ...RESPOSTA, cobrancas: [RESPOSTA.cobrancas[0]] })!;
+    const semDevolver = lerAgenda({ ...RESPOSTA, cobrancas: RESPOSTA.cobrancas.filter((c) => c.id !== 'c2') })!;
     const html = desenhar({ agenda: semDevolver });
     expect(html).not.toContain('Devolver');
     expect(html).not.toContain('data-devolver');
@@ -391,34 +476,41 @@ describe('recolher a lista (interação)', () => {
 describe('agenda de exemplo', () => {
   const conversa = (n: number) => `00000000-0000-4000-9000-${String(n).padStart(12, '0')}`;
 
-  it('uma conversa com horário marcado e cobrança pendente, uma com cobrança paga e uma a devolver', async () => {
+  it('uma conversa com horário marcado e cobrança pendente, uma com cobrança paga e uma a devolver (com o horário fora da lista)', async () => {
     const servidor = criarServidorDeExemplo(0);
     const agendas = await Promise.all([1, 2, 3, 4, 5].map((n) => servidor.agendaDaConversa(conversa(n))));
-    const casos = agendas.map((agenda) => {
-      const linhas = linhasDaAgenda(agenda);
-      return linhas.flatMap((l) => (l.tipo === 'horario' ? l.cobrancas.map((c) => `${l.horario.situacao}/${c.situacao}`) : []));
-    });
-    expect(casos).toContainEqual(['marcado/pendente']);
-    expect(casos).toContainEqual(['marcado/paga']);
-    expect(casos).toContainEqual(['cancelado/paga']);
-    expect(agendas.filter((a) => totalADevolver(linhasDaAgenda(a)) > 0)).toHaveLength(1);
+    const casos = agendas.map((agenda) => agenda.cobrancas.map((c) => `${c.agendamentoSituacao}/${c.situacao}`));
+    expect(casos.flat()).toEqual(expect.arrayContaining(['marcado/pendente', 'marcado/paga', 'cancelado/paga']));
+    const aDevolverNoExemplo = agendas.filter((a) => totalADevolver(linhasDaAgenda(a)) > 0);
+    expect(aDevolverNoExemplo).toHaveLength(1);
+    // como o servidor de verdade: o horário cancelado não está na lista de horários
+    expect(aDevolverNoExemplo[0].agendamentos).toEqual([]);
+    // e há uma cobrança de horário que já passou (antes de hoje), fora da lista
+    const hoje = new Date().toISOString().slice(0, 10);
+    expect(agendas.flatMap((a) => a.cobrancas).some((c) => c.inicio !== null && c.inicio.slice(0, 10) < hoje)).toBe(true);
     // as outras não têm nada: a tela não mostra seção nenhuma
     expect(agendas.filter((a) => a.agendamentos.length === 0 && a.cobrancas.length === 0).length).toBeGreaterThan(0);
     for (const agenda of agendas) {
       expect(agenda.disponivel).toBe(true);
-      for (const h of agenda.agendamentos) expect(lerHorario(h)).not.toBeNull();
+      for (const h of agenda.agendamentos) expect(h.situacao).toBe('marcado');
     }
   });
 
   it('o que sai do exemplo passa pela mesma validação do servidor de verdade', async () => {
     const servidor = criarServidorDeExemplo(0);
-    const agenda = await servidor.agendaDaConversa(conversa(1));
-    const comoNoFio = {
-      disponivel: agenda.disponivel,
-      agendamentos: agenda.agendamentos,
-      cobrancas: agenda.cobrancas.map(({ valorCentavos, ...c }) => ({ ...c, valor_centavos: valorCentavos })),
-    };
-    expect(lerAgenda(comoNoFio)).toEqual(agenda);
+    for (const n of [1, 3, 5]) {
+      const agenda = await servidor.agendaDaConversa(conversa(n));
+      const comoNoFio = {
+        disponivel: agenda.disponivel,
+        agendamentos: agenda.agendamentos,
+        cobrancas: agenda.cobrancas.map(({ valorCentavos, agendamentoSituacao, ...c }) => ({
+          ...c,
+          valor_centavos: valorCentavos,
+          agendamento_situacao: agendamentoSituacao,
+        })),
+      };
+      expect(lerAgenda(comoNoFio)).toEqual(agenda);
+    }
   });
 
   it('conversa inexistente (ou apagada) dá recusa, como o 404 do servidor', async () => {

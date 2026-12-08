@@ -413,7 +413,7 @@ button.balao.atendente[aria-pressed='true'] { border-color: var(--text); }
   .conversa { height: clamp(320px, 58vh, 520px); }
   /* Na janela estreita o histórico é curto: mostra dois arquivos e rola o resto. */
   .arquivos-conversa .itens-arquivo { max-height: 124px; }
-  .agenda-conversa .itens-agenda { max-height: 124px; }
+  .agenda-conversa .itens-agenda { max-height: 176px; }
   /* Sozinha na janela estreita, a conversa aberta usa a altura que sobra (agenda e arquivos cabem). */
   .conversas .conversa { height: max(420px, calc(100dvh - 156px)); }
   .ajuste h2 { margin-top: 0; }
