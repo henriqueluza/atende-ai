@@ -87,3 +87,10 @@ class ConversasMemoria:
     def tomar_pendencia(self, id: str) -> Pendencia | None:
         with self._trava:
             return self._pendencias.pop(id, None)
+
+    def apagar_pendencias(self, antes_de: datetime) -> int:
+        with self._trava:
+            vencidas = [id for id, p in self._pendencias.items() if p.criada_em < antes_de]
+            for id in vencidas:
+                del self._pendencias[id]
+            return len(vencidas)

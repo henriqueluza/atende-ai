@@ -97,6 +97,9 @@ class Repositorio(Protocol):
     def tomar_pendencia(self, id: str) -> Pendencia | None:
         """Tira e devolve a pendência, de uma vez só: duas chamadas nunca recebem a mesma."""
 
+    def apagar_pendencias(self, antes_de: datetime) -> int:
+        """Apaga as pendências criadas antes da data (vencidas). Devolve quantas saíram."""
+
 
 def mascarar(telefone: str) -> str:
     """Só os quatro últimos dígitos aparecem para quem administra: basta para reconhecer."""

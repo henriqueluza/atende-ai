@@ -122,3 +122,18 @@ def test_pendencia_some_com_a_conversa_e_nao_existe_sem_ela(conversas):
     assert conversas.tomar_pendencia(nova.id) is None
     assert conversas.tomar_pendencia("00000000-0000-0000-0000-000000000000") is None
     assert conversas.tomar_pendencia("nao-e-uuid") is None
+
+
+def test_apagar_pendencias_tira_so_as_criadas_antes_da_data(conversas):
+    from agent.conversas import Pendencia
+
+    velha, _ = conversas.abrir("5511999990001", AGORA)
+    nova, _ = conversas.abrir("5511999990002", AGORA)
+    argumentos = {"servico": "corte", "inicio": "2026-11-28T14:00"}
+    conversas.guardar_pendencia(velha.id, Pendencia("agendar", argumentos, AGORA))
+    conversas.guardar_pendencia(nova.id, Pendencia("agendar", argumentos, _depois(20)))
+
+    assert conversas.apagar_pendencias(_depois(10)) == 1
+
+    assert conversas.tomar_pendencia(velha.id) is None
+    assert conversas.tomar_pendencia(nova.id) is not None

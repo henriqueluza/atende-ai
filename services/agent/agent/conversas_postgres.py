@@ -224,6 +224,12 @@ class ConversasPostgres:
             linha = conexao.execute(_TOMAR_PENDENCIA, (id,)).fetchone()
         return Pendencia(linha[0], linha[1], linha[2]) if linha else None
 
+    def apagar_pendencias(self, antes_de: datetime) -> int:
+        with self._conexao() as conexao:
+            return conexao.execute(
+                "DELETE FROM pendencias WHERE criada_em < %s", (antes_de,)
+            ).rowcount
+
     @contextmanager
     def _conexao(self) -> Iterator[psycopg.Connection]:
         """Abre uma transação. Qualquer falha do banco vira ConversasIndisponiveis."""
