@@ -280,9 +280,10 @@ Saída: `{"cobranca": {"id", "agendamento", "servico", "valor_centavos", "pix_co
 
 Saída: `{"cobrancas": [{"id", "agendamento", "servico", "valor_centavos", "situacao", "pix_copia_e_cola"}]}`, só as do cliente, da mais recente para a mais antiga, até 20. `situacao` é `pendente`, `paga` ou `cancelada`. `pix_copia_e_cola` só vem enquanto a cobrança está pendente; nas outras é `null`.
 
-### Ponto a rever com um provedor real
+### Pontos a rever com um provedor real
 
-O provedor de pagamento é chamado **dentro da transação** que trava a linha do agendamento: é o que garante uma cobrança só por agendamento, com o código já gerado, mesmo com pedidos ao mesmo tempo. Com `PAGAMENTO_PROVIDER=fake` isso não custa nada. Com um provedor real (uma chamada de rede), a trava e a conexão ficam presas enquanto ele responde, e uma falha depois de o provedor criar a cobrança do lado dele desfaz a nossa e deixa a dele órfã. Antes de ligar um provedor real, rever: por exemplo, gravar a cobrança como pendente sem código, chamar o provedor fora da transação com uma chave de idempotência (o id da cobrança) e completar o código depois.
+- **O provedor é chamado dentro da transação** que trava a linha do agendamento: é o que garante uma cobrança só por agendamento, com o código já gerado, mesmo com pedidos ao mesmo tempo. Com `PAGAMENTO_PROVIDER=fake` isso não custa nada. Com um provedor real (uma chamada de rede), a trava e a conexão ficam presas enquanto ele responde, e uma falha depois de o provedor criar a cobrança do lado dele desfaz a nossa e deixa a dele órfã. Antes de ligar um provedor real, rever: por exemplo, gravar a cobrança como pendente sem código, chamar o provedor fora da transação com uma chave de idempotência (o id da cobrança) e completar o código depois.
+- **`valor_centavos` é opcional na notificação.** Sem ele, o valor pago não é conferido: o provedor falso não precisa, mas com um provedor real o campo deve passar a ser obrigatório (e, se o provedor permitir pagar outro valor, o divergente continua recusado).
 
 ### Cancelamento e devolução
 
@@ -309,6 +310,8 @@ Qualquer outra falha vira "A agenda está indisponível no momento.", com o log 
 
 Em produção, só este caminho é publicado para a internet, atrás de HTTPS (um proxy reverso que repassa `POST /pagamentos/notificacao` e mais nada). `/mcp` e `/health` continuam só na rede interna. No `docker compose` de desenvolvimento, a porta 8001 fica presa em `127.0.0.1`.
 
+O proxy na frente da rota precisa de **tempo limite de leitura** (do cabeçalho e do corpo) e de **limite de conexões** (por origem e no total). O servidor para de ler aos 4 KB, mas não tem relógio próprio para o corpo: um remetente que abre a conexão e manda o corpo devagar, ou para no meio, segura a conexão até o proxy ou o uvicorn a derrubarem. Conexão fechada no meio do corpo vira uma linha de aviso no log, sem traceback.
+
 Cabeçalhos:
 
 | Cabeçalho | Valor |
@@ -322,7 +325,7 @@ Corpo (JSON, até 4 KB, sem nenhum campo além destes e nos tipos exatos):
 {"cobranca": "<id da cobrança, UUID em minúsculas>", "situacao": "paga", "valor_centavos": 5000}
 ```
 
-`valor_centavos` é opcional; se vier, tem de ser igual ao da cobrança.
+`valor_centavos` é opcional; se vier, tem de ser igual ao da cobrança. Com um provedor real, deve passar a ser obrigatório (veja os pontos a rever acima).
 
 | Resposta | Quando |
 |---|---|
