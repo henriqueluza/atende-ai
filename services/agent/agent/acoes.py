@@ -43,6 +43,9 @@ SEM_PRECO = (
     'Para pagar, fale com a equipe: escreva "atendente".'
 )
 SITUACOES_DA_COBRANCA = {"pendente", "paga", "cancelada"}
+# Cancelar um horário já pago: a devolução é feita pela equipe, fora do sistema.
+JA_PAGO_CANCELAR = "Esse horário já está pago; a equipe combina a devolução com você."
+CANCELADO = "Pronto, o agendamento foi cancelado."
 # O mesmo teto do aplicativo: R$ 1 milhão. Acima disso, o valor está fora do contrato.
 VALOR_MAXIMO = 100_000_000
 
@@ -191,7 +194,7 @@ REGISTRO: dict[str, Definicao] = {
         {"agendamento": _id},
         com_cliente=True,
         confirmar=lambda descricao: f"Confirma o cancelamento de {descricao}? {_RESPONDA}",
-        sucesso=lambda a, r: "Pronto, o agendamento foi cancelado.",
+        sucesso=lambda a, r: CANCELADO,
     ),
     "gerar_cobranca": Definicao(
         {"agendamento": _id},
@@ -274,6 +277,7 @@ class _Visto:
     horarios: dict[tuple[str, str], dict] = field(default_factory=dict)  # (serviço, dia)
     cobrancas: list[dict] | None = None  # None: ainda não consultadas
     servicos: list[dict] | None = None  # o catálogo, quando consultado
+    aviso: str = ""  # acrescentado à pergunta de confirmação (ex.: horário já pago)
 
 
 async def conduzir(
@@ -321,7 +325,10 @@ async def conduzir(
                 passos.append(Passo(decisao, erro=str(erro)))
                 continue
             pendencia = Pendencia(decisao.ferramenta, argumentos, agora, valor)
-            return Pedida(pendencia, definicao.confirmar(descricao))
+            pergunta = definicao.confirmar(descricao)
+            if visto.aviso:
+                pergunta = pergunta.replace(_RESPONDA, f"{visto.aviso} {_RESPONDA}")
+            return Pedida(pendencia, pergunta)
         enviados = com_cliente(decisao.ferramenta, argumentos, conversa_id)
         try:
             resultado = await ferramentas.chamar(decisao.ferramenta, enviados)
@@ -490,10 +497,40 @@ async def _descrever(
         descricao = f"{_curto(marcado['servico'])} de {_quando(str(marcado['inicio']))}"
     except (KeyError, ValueError):
         raise Recusada("Não consegui conferir esse agendamento na agenda.") from None
+    if nome == "cancelar_agendamento":
+        if await _paga_do_agendamento(agendamento, ferramentas, conversa_id, nomes, visto):
+            visto.aviso = JA_PAGO_CANCELAR
+        return descricao, argumentos, None
     if nome != "gerar_cobranca":
         return descricao, argumentos, None
     valor = await _valor_da_cobranca(marcado, ferramentas, conversa_id, nomes, visto)
     return f"{_reais(valor)} para pagar {descricao}", argumentos, valor
+
+
+async def _paga_do_agendamento(
+    agendamento: str, ferramentas: Ferramentas, conversa_id: str, nomes: set[str], visto: _Visto
+) -> dict | None:
+    """Na pergunta de cancelamento: a cobrança paga do agendamento, se a consulta mostrar.
+
+    Só informa a pergunta. Falha na consulta não impede o cancelamento: quem decide é a
+    consulta feita depois do "sim" (executar).
+    """
+    if "consultar_cobrancas" not in nomes:
+        return None
+    if visto.cobrancas is None:
+        try:
+            consulta = await ferramentas.chamar("consultar_cobrancas", {"cliente": conversa_id})
+            _anotar("consultar_cobrancas", {}, consulta, visto)
+        except (ErroDeBusca, ErroDeFerramenta):
+            return None
+    return _paga_de(visto.cobrancas or [], agendamento)
+
+
+def _paga_de(cobrancas: list[dict], agendamento: str) -> dict | None:
+    return next(
+        (c for c in cobrancas if c["agendamento"] == agendamento and c["situacao"] == "paga"),
+        None,
+    )
 
 
 async def _valor_da_cobranca(
@@ -572,7 +609,47 @@ async def executar(
     if pendencia.ferramenta == "gerar_cobranca":
         return _cobrada(pendencia, argumentos, resultado, agora)
     texto = definicao.sucesso(argumentos, resultado)
-    return Executada(texto, registro(pendencia, agora, f"concluída{_qual(resultado)}"))
+    feito = f"concluída{_qual(resultado)}"
+    if pendencia.ferramenta == "cancelar_agendamento":
+        return await _cancelado(pendencia, argumentos, ferramentas, conversa_id, agora, feito)
+    return Executada(texto, registro(pendencia, agora, feito))
+
+
+async def _cancelado(
+    pendencia: Pendencia,
+    argumentos: dict[str, str],
+    ferramentas: Ferramentas,
+    conversa_id: str,
+    agora: datetime,
+    feito: str,
+) -> Executada:
+    """Depois do cancelamento: horário já pago vai para a equipe combinar a devolução.
+
+    Quem decide é esta consulta, feita depois do "sim": ela vê também o pagamento que chegou
+    entre a pergunta e o "sim". O cancelamento já aconteceu, então falha aqui não vira
+    resultado desconhecido: a equipe confere se havia pagamento.
+    """
+    try:
+        nomes = {ferramenta.nome for ferramenta in await ferramentas.listar()}
+        if "consultar_cobrancas" not in nomes:
+            return Executada(CANCELADO, registro(pendencia, agora, feito))
+        consulta = await ferramentas.chamar("consultar_cobrancas", {"cliente": conversa_id})
+        lista = consulta.get("cobrancas") if isinstance(consulta, dict) else None
+        if not isinstance(lista, list) or not all(cobranca_no_contrato(c) for c in lista):
+            raise ErroDeBusca("O servidor MCP respondeu fora do contrato.")
+    except (ErroDeBusca, ErroDeFerramenta):
+        conferir_pagamento = f"{feito}; conferir se havia pagamento"
+        return Executada(CANCELADO, registro(pendencia, agora, conferir_pagamento), transferir=True)
+    paga = _paga_de(lista, argumentos["agendamento"])
+    if paga is None:
+        return Executada(CANCELADO, registro(pendencia, agora, feito))
+    texto = (
+        f"{CANCELADO} Como ele já estava pago ({_reais(paga['valor_centavos'])}), chamei uma "
+        "pessoa da equipe para combinar a devolução com você. Ela responde por aqui assim que "
+        "puder."
+    )
+    devolucao = f"{feito}; cobrança paga {_curto(paga['id'], 64)}: devolução a combinar"
+    return Executada(texto, registro(pendencia, agora, devolucao), transferir=True)
 
 
 def cobranca_gerada_no_contrato(cobranca: object, agendamento: str) -> bool:

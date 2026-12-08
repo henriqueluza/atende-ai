@@ -155,7 +155,12 @@ _LIVRES = re.compile(r"\b(vagas?|livres?|disponive\w*)\b|\btem horario")
 # cobrança. Só com intenção de pagar: "vocês aceitam pix?" e "formas de pagamento" são dúvidas
 # para o acervo, e "posso pagar no cartão?" não gera nada.
 _JA_PAGOU = re.compile(
-    r"\b(ja )?paguei\b|\bminhas cobrancas\b|\b(esta|ta|foi) pago\b|\bsituacao do pagamento\b"
+    r"\b(ja )?paguei\b|\bminhas cobrancas\b|\b(esta|ta|foi) pag[oa]\b|\bsituacao do pagamento\b"
+    # "meu pagamento caiu?", "o pix entrou?", "caiu o pix?", "recebeu meu pix?", "confirmou o
+    # pagamento?": a situação, não as formas de pagar ("aceitam pix?" fica no acervo).
+    r"|\b(pagamento|pix) (ja )?(caiu|entrou|chegou|foi confirmado|confirmou)\b"
+    r"|\b(caiu|entrou|chegou) (o |meu )?(pagamento|pix)\b"
+    r"|\b(recebeu|receberam|confirmou|confirmaram) (o |meu )?(pagamento|pix)\b"
 )
 _PAGAR = re.compile(
     r"^pagar\b"

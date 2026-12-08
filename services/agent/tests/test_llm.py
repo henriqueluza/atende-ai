@@ -420,6 +420,8 @@ def test_llm_falso_reconhece_pagar_e_consultar_cobranca(frase, esperada):
         "Aceita cartão ou só pix?",
         "Como funciona o pagamento?",
         "Posso pagar no cartão?",
+        "Recebe pix?",
+        "Vocês recebem pix?",
     ],
 )
 def test_llm_falso_duvida_sobre_pagamento_vai_ao_acervo_e_nao_a_cobranca(frase):
@@ -450,6 +452,27 @@ def test_llm_falso_duvida_de_pagamento_depois_dos_agendamentos_nao_propoe_cobran
     assert _depois(frase, {"agendamentos": [AGENDAMENTO]}) == Responder(
         "Seus agendamentos: Escova em 28/11/2026 às 09:00 (código a1)."
     )
+
+
+@pytest.mark.parametrize(
+    "frase",
+    [
+        "Meu pagamento caiu?",
+        "O pagamento entrou?",
+        "Foi pago?",
+        "Já foi paga?",
+        "Vocês receberam meu pix?",
+        "Recebeu meu pix?",
+        "Confirmou o pagamento?",
+        "Caiu o pix?",
+    ],
+)
+def test_llm_falso_pergunta_da_situacao_do_pagamento_consulta_as_cobrancas(frase):
+    pagamento = [Fonte("Aceitamos Pix, dinheiro e cartão.", "faq.md", 0.9)]
+
+    decisao = LLMFalso().decidir(frase, pagamento, [], COM_COBRANCA, [], HOJE)
+
+    assert decisao == Chamar("consultar_cobrancas", {})
 
 
 def test_llm_falso_sem_ferramenta_de_cobranca_nao_pede_cobranca():

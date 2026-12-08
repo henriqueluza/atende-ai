@@ -530,3 +530,96 @@ def test_as_outras_consultas_tambem_so_mandam_os_campos_do_contrato_ao_modelo():
     assert len(visto["servico"]) == TEXTO_AO_MODELO
     assert servicos["servicos"][1] == {}
     assert _para_o_modelo("gerar_cobranca", {"cobranca": {"pix_copia_e_cola": "P"}}) == {}
+
+
+# --- Cancelar um horário já pago ---
+
+PERGUNTA_CANCELAR = f"Confirma o cancelamento de Corte masculino de 28/11/2026 às 14:00? {RESPONDA}"
+PERGUNTA_CANCELAR_PAGO = (
+    "Confirma o cancelamento de Corte masculino de 28/11/2026 às 14:00? Esse horário já está "
+    f"pago; a equipe combina a devolução com você. {RESPONDA}"
+)
+CANCELADO_PAGO = (
+    "Pronto, o agendamento foi cancelado. Como ele já estava pago (R$ 45,00), chamei uma pessoa "
+    "da equipe para combinar a devolução com você. Ela responde por aqui assim que puder."
+)
+
+
+def _pago(cenario, meu) -> str:
+    cobranca = cenario.agenda._gerar(cenario.conversa.id, meu)["id"]
+    cenario.agenda.pagar(cobranca)
+    return cobranca
+
+
+async def test_cancelar_horario_pago_avisa_da_devolucao_e_passa_a_equipe(cenario):
+    meu = await _marcado(cenario)
+    cobranca = _pago(cenario, meu)
+
+    assert await cenario.cliente("Quero cancelar") == [PERGUNTA_CANCELAR_PAGO]
+    assert await cenario.cliente("sim") == [CANCELADO_PAGO]
+
+    assert cenario.agenda.agendamentos[meu]["situacao"] == "cancelado"
+    (_, registro), _ = cenario.guardadas()[-2:]
+    assert registro.startswith(f"Ação cancelar_agendamento (agendamento={meu}) confirmada em ")
+    assert registro.endswith(
+        f": concluída (agendamento {meu}); cobrança paga {cobranca}: devolução a combinar."
+    )
+    assert cenario.conversa.situacao == Situacao.AGUARDANDO_HUMANO
+
+
+async def test_cancelar_horario_com_cobranca_pendente_e_como_antes(cenario):
+    meu = await _marcado(cenario)
+    cenario.agenda._gerar(cenario.conversa.id, meu)
+
+    assert await cenario.cliente("Quero cancelar") == [PERGUNTA_CANCELAR]
+    assert await cenario.cliente("sim") == ["Pronto, o agendamento foi cancelado."]
+
+    (_, registro), _ = cenario.guardadas()[-2:]
+    assert registro.endswith(f": concluída (agendamento {meu}).")
+    assert cenario.conversa.situacao != Situacao.AGUARDANDO_HUMANO
+
+
+async def test_pagamento_entre_a_pergunta_e_o_sim_tambem_vai_para_a_equipe(cenario):
+    meu = await _marcado(cenario)
+    cobranca = cenario.agenda._gerar(cenario.conversa.id, meu)["id"]
+
+    assert await cenario.cliente("Quero cancelar") == [PERGUNTA_CANCELAR]
+    cenario.agenda.pagar(cobranca)  # a notificação chegou antes do "sim"
+
+    assert await cenario.cliente("sim") == [CANCELADO_PAGO]
+    assert cenario.conversa.situacao == Situacao.AGUARDANDO_HUMANO
+
+
+@pytest.mark.parametrize("falha", ["recusa", "fora do contrato"])
+async def test_consulta_de_cobrancas_falha_cancela_e_pede_conferencia(conversas, falha):
+    sem = tuple(nome for nome in TODAS if nome != "consultar_cobrancas")
+    cenario = Cenario(conversas, ferramentas=sem)
+
+    @cenario.servidor.tool()
+    async def consultar_cobrancas(cliente: str) -> dict:
+        if falha == "recusa":
+            raise ToolError("Serviço de cobrança indisponível.")
+        return {"cobrancas": [{"id": "c1", "valor_centavos": -1}]}
+
+    meu = await _marcado(cenario)
+
+    assert await cenario.cliente("Quero cancelar") == [PERGUNTA_CANCELAR]
+    assert await cenario.cliente("sim") == ["Pronto, o agendamento foi cancelado."]
+
+    assert cenario.agenda.agendamentos[meu]["situacao"] == "cancelado"
+    (_, registro), _ = cenario.guardadas()[-2:]
+    assert registro.endswith(f": concluída (agendamento {meu}); conferir se havia pagamento.")
+    assert cenario.conversa.situacao == Situacao.AGUARDANDO_HUMANO
+
+
+async def test_sem_ferramenta_de_cobranca_cancelar_e_como_antes(conversas):
+    sem = tuple(nome for nome in TODAS if nome not in {"consultar_cobrancas", "gerar_cobranca"})
+    cenario = Cenario(conversas, ferramentas=sem)
+    meu = await _marcado(cenario)
+
+    assert await cenario.cliente("Quero cancelar") == [PERGUNTA_CANCELAR]
+    assert await cenario.cliente("sim") == ["Pronto, o agendamento foi cancelado."]
+
+    (_, registro), _ = cenario.guardadas()[-2:]
+    assert registro.endswith(f": concluída (agendamento {meu}).")
+    assert cenario.conversa.situacao != Situacao.AGUARDANDO_HUMANO
