@@ -16,7 +16,16 @@ from pathlib import Path
 
 import httpx
 
-from agent.atendente import SCORE_MINIMO, Buscar, ErroDeBusca, Resposta, busca_por_mcp, responder
+from agent.atendente import (
+    SCORE_MINIMO,
+    Buscar,
+    ErroDeBusca,
+    Ferramentas,
+    Resposta,
+    busca_por_mcp,
+    ferramentas_por_mcp,
+    responder,
+)
 from agent.llm import LLM, MODELO_PADRAO, ErroDoLLM, LLMClaude, LLMFalso
 
 
@@ -222,6 +231,18 @@ def buscar_no_mcp(ambiente: Mapping[str, str] | None = None) -> Buscar:
 
     É por aqui que o terminal, o serviço do agente e o webhook chegam ao acervo.
     """
+    return busca_por_mcp(*_mcp_do_ambiente(ambiente))
+
+
+def ferramentas_no_mcp(ambiente: Mapping[str, str] | None = None) -> Ferramentas:
+    """As outras ferramentas do mesmo servidor MCP (agenda), para o atendimento do WhatsApp.
+
+    O `ask`, o `conversar` e o /perguntas não usam: lá o atendente só busca e redige.
+    """
+    return ferramentas_por_mcp(*_mcp_do_ambiente(ambiente))
+
+
+def _mcp_do_ambiente(ambiente: Mapping[str, str] | None) -> tuple[str, str]:
     ambiente = os.environ if ambiente is None else ambiente
     endereco = ambiente.get("MCP_SERVER_URL") or "http://localhost:8001/mcp"
     token = ambiente.get("MCP_SERVER_TOKEN") or ""
@@ -231,7 +252,7 @@ def buscar_no_mcp(ambiente: Mapping[str, str] | None = None) -> Buscar:
         )
     if not (token.isascii() and token.isprintable() and " " not in token):
         raise ErroDeUso("MCP_SERVER_TOKEN não pode ter espaço nem acento.")
-    return busca_por_mcp(endereco, token)
+    return endereco, token
 
 
 def _core_api(ambiente: dict[str, str] | None = None) -> httpx.Client:

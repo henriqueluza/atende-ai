@@ -74,3 +74,16 @@ async def test_sem_token_ou_com_token_errado_a_busca_falha_e_o_nucleo_nao_e_cons
     assert consultas == []
     # A mensagem aponta o token como suspeito, sem repetir o valor.
     assert token is None or ("MCP_SERVER_TOKEN" in str(erro.value) and token not in str(erro.value))
+
+
+async def test_as_ferramentas_saem_pelo_mesmo_cliente_com_o_token(mcp_no_ar, tokens_de_teste):
+    from agent.cli import ferramentas_no_mcp
+
+    endereco, _ = mcp_no_ar
+    ambiente = {"MCP_SERVER_URL": endereco, "MCP_SERVER_TOKEN": tokens_de_teste["mcp"]}
+
+    listadas = await ferramentas_no_mcp(ambiente).listar()
+
+    assert "buscar_conhecimento" in {ferramenta.nome for ferramenta in listadas}
+    with pytest.raises(ErroDeBusca, match="MCP_SERVER_TOKEN"):
+        await ferramentas_no_mcp({**ambiente, "MCP_SERVER_TOKEN": "t" * 40}).listar()
