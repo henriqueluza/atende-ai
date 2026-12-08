@@ -177,7 +177,11 @@ class Agenda:
 
     def cancelar(self, cliente: str, id: str) -> Agendamento:
         # O de outro cliente e o que não existe recebem a mesma resposta: nada revela que ele
-        # existe.
+        # existe. O id vai ao provedor sempre na forma canônica, seja qual for o provedor.
+        try:
+            id = str(uuid.UUID(id))
+        except ValueError:
+            raise ErroDaAgenda("Agendamento não encontrado.") from None
         agendamento = self.provedor.obter(cliente, id)
         if agendamento is None:
             raise ErroDaAgenda("Agendamento não encontrado.")

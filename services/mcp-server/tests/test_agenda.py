@@ -187,14 +187,32 @@ def test_cancelar_o_de_outro_cliente_responde_como_se_nao_existisse(agenda):
     do_a = agenda.agendar(CLIENTE_A, "Escova", _em(QUARTA, "10:00"))
 
     respostas = []
-    for id in (do_a.id, str(uuid.uuid4()), "nao-e-um-uuid"):
+    # O último passa pelo uuid.UUID (hífen em qualquer posição), mas o Postgres o recusaria
+    # como texto: tem de dar a mesma resposta, e não "agenda indisponível".
+    malformado = "1-2345678123456781234567812345678"
+    for id in (do_a.id, str(uuid.uuid4()), "nao-e-um-uuid", malformado):
         with pytest.raises(ErroDaAgenda) as erro:
             agenda.cancelar(CLIENTE_B, id)
         respostas.append(str(erro.value))
 
-    assert respostas == ["Agendamento não encontrado."] * 3
+    assert respostas == ["Agendamento não encontrado."] * 4
     [continua] = agenda.agendamentos(CLIENTE_A)
     assert continua.situacao is Situacao.MARCADO
+
+
+@pytest.mark.parametrize("id", ["1-2345678123456781234567812345678", "nao-e-um-uuid", "-"])
+def test_o_provedor_trata_id_malformado_como_inexistente(provedor, relogio, id):
+    assert provedor.obter(CLIENTE_A, id) is None
+    assert provedor.cancelar(CLIENTE_A, id, relogio()) is None
+
+
+def test_o_dono_cancela_pelo_id_em_outra_grafia(agenda):
+    """O id é comparado na forma canônica: maiúsculas ou sem hífens também valem."""
+    marcado = agenda.agendar(CLIENTE_A, "Escova", _em(QUARTA, "10:00"))
+
+    cancelado = agenda.cancelar(CLIENTE_A, marcado.id.upper().replace("-", ""))
+
+    assert (cancelado.id, cancelado.situacao) == (marcado.id, Situacao.CANCELADO)
 
 
 # --- Limites -------------------------------------------------------------------------------
