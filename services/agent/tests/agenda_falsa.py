@@ -4,6 +4,7 @@ Usado pelos testes do agente e pelo de ponta a ponta em tests/. Não é a agenda
 MCP de verdade: só o bastante para o agente ter com quem conversar, sem rede nem banco.
 """
 
+import unicodedata
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -13,6 +14,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel
 
 TODAS = (
+    "consultar_servicos",
     "consultar_horarios",
     "consultar_agendamentos",
     "agendar",
@@ -25,9 +27,27 @@ class Saida(BaseModel):
     resultados: list[dict]
 
 
+# Nomes como os do catálogo real (exemplos/servicos.toml): duração e preço em centavos.
+SERVICOS = {
+    "Corte feminino": (60, 8000),
+    "Corte masculino": (30, 4500),
+    "Corte infantil": (30, 3500),
+    "Escova": (45, 5000),
+    "Manicure": (45, 3500),
+    "Manicure e pedicure": (90, 6800),
+}
+
+
+def _normalizar(texto: str) -> str:
+    """Como o servidor real compara nomes: sem acento, maiúscula e espaços repetidos."""
+    sem_acento = unicodedata.normalize("NFKD", texto)
+    sem_acento = "".join(letra for letra in sem_acento if not unicodedata.combining(letra))
+    return " ".join(sem_acento.casefold().split())
+
+
 class AgendaFalsa:
     def __init__(self) -> None:
-        self.servicos = {"corte": (30, 4500), "escova": (45, 6000)}  # duração, preço em centavos
+        self.servicos = dict(SERVICOS)
         self.horarios = ["09:00", "10:00", "14:00"]
         self.agendamentos: dict[str, dict] = {}  # id -> agendamento, com o cliente dono
         self.chamadas: list[tuple[str, dict]] = []  # tudo que chegou, na ordem
@@ -40,13 +60,15 @@ class AgendaFalsa:
         """Atalho dos testes: um agendamento que já existia."""
         return self._agendar(cliente, servico, inicio)["id"]
 
-    def _servico(self, nome: str) -> tuple[int, int]:
-        if nome.lower() not in self.servicos:
-            raise ToolError(f"Serviço não encontrado. Temos: {', '.join(self.servicos)}.")
-        return self.servicos[nome.lower()]
+    def _servico(self, nome: str) -> tuple[str, int, int]:
+        """O nome inteiro, como no servidor real: "corte" não acha "Corte masculino"."""
+        for catalogo, (duracao, preco) in self.servicos.items():
+            if _normalizar(catalogo) == _normalizar(nome):
+                return catalogo, duracao, preco
+        raise ToolError(f"Serviço não encontrado. Temos: {', '.join(self.servicos)}.")
 
     def _agendar(self, cliente: str, servico: str, inicio: str) -> dict:
-        duracao, _ = self._servico(servico)
+        nome, duracao, _ = self._servico(servico)
         ocupados = {a["inicio"] for a in self.agendamentos.values() if a["situacao"] == "marcado"}
         dia, hora = inicio.split("T")
         if hora not in self.horarios or inicio in ocupados:
@@ -54,7 +76,7 @@ class AgendaFalsa:
         fim = datetime.fromisoformat(inicio) + timedelta(minutes=duracao)
         agendamento = {
             "id": str(uuid.uuid4()),
-            "servico": servico.lower(),
+            "servico": nome,
             "inicio": inicio,
             "fim": fim.strftime("%Y-%m-%dT%H:%M"),
             "situacao": "marcado",
@@ -72,15 +94,23 @@ class AgendaFalsa:
         """Põe as ferramentas da agenda no servidor (pode ser o servidor MCP de verdade)."""
         agenda = self
 
+        async def consultar_servicos() -> dict[str, Any]:
+            agenda.chamadas.append(("consultar_servicos", {}))
+            servicos = [
+                {"nome": nome, "duracao_minutos": duracao, "preco_centavos": preco}
+                for nome, (duracao, preco) in agenda.servicos.items()
+            ]
+            return {"servicos": servicos}
+
         async def consultar_horarios(servico: str, dia: str) -> dict[str, Any]:
             agenda.chamadas.append(("consultar_horarios", {"servico": servico, "dia": dia}))
-            duracao, preco = agenda._servico(servico)
+            nome, duracao, preco = agenda._servico(servico)
             ocupados = {
                 a["inicio"] for a in agenda.agendamentos.values() if a["situacao"] == "marcado"
             }
             livres = [h for h in agenda.horarios if f"{dia}T{h}" not in ocupados]
-            nome = {"nome": servico.lower(), "duracao_minutos": duracao, "preco_centavos": preco}
-            return {"servico": nome, "dia": dia, "horarios": livres}
+            achado = {"nome": nome, "duracao_minutos": duracao, "preco_centavos": preco}
+            return {"servico": achado, "dia": dia, "horarios": livres}
 
         async def consultar_agendamentos(cliente: str) -> dict[str, Any]:
             agenda.chamadas.append(("consultar_agendamentos", {"cliente": cliente}))
@@ -107,7 +137,7 @@ class AgendaFalsa:
             argumentos = {"cliente": cliente, "agendamento": agendamento}
             agenda.chamadas.append(("gerar_cobranca", argumentos))
             achado = agenda._do_cliente(cliente, agendamento)
-            _, preco = agenda._servico(achado["servico"])
+            _, _, preco = agenda._servico(achado["servico"])
             cobranca = {
                 "id": str(uuid.uuid4()),
                 "valor_centavos": preco,
@@ -117,6 +147,7 @@ class AgendaFalsa:
             return {"cobranca": cobranca}
 
         funcoes = {
+            "consultar_servicos": consultar_servicos,
             "consultar_horarios": consultar_horarios,
             "consultar_agendamentos": consultar_agendamentos,
             "agendar": agendar,

@@ -5,10 +5,13 @@ import anthropic
 import httpx
 import pytest
 from agent.llm import (
+    ATENDENTE,
+    CLIENTE,
     PEDIR_DADOS,
     SEM_RESPOSTA,
     Chamar,
     ErroDoLLM,
+    Fala,
     Ferramenta,
     Fonte,
     LLMClaude,
@@ -264,3 +267,111 @@ def test_com_ferramentas_a_instrucao_manda_dizer_que_nao_encontrou_sem_trecho_ne
     instrucao = cliente.pedidos[0]["system"]
     assert "nenhum trecho de <trechos> nem resultado de ferramenta sustenta a resposta" in SEM_FONTE
     assert f'{SEM_FONTE}: "{SEM_RESPOSTA}"' in instrucao
+
+
+def test_com_ferramentas_a_instrucao_manda_consultar_os_servicos_antes():
+    cliente = ClienteFalso(_resposta("Para qual dia?"))
+
+    LLMClaude(cliente=cliente).decidir("Quero agendar", [], [], [AGENDAR], [], HOJE)
+
+    assert (
+        "Quando não souber o nome exato do serviço, consulte os serviços (consultar_servicos) "
+        "antes de consultar horários ou agendar"
+    ) in cliente.pedidos[0]["system"]
+
+
+# --- LLM falso com o catálogo (consultar_servicos) ---
+
+COM_CATALOGO = [
+    Ferramenta(nome, "", {}) for nome in ("consultar_servicos", "consultar_horarios", "agendar")
+]
+CATALOGO = {
+    "servicos": [
+        {"nome": nome, "duracao_minutos": 30, "preco_centavos": 1000}
+        for nome in ("Corte feminino", "Corte masculino", "Manicure", "Manicure e pedicure")
+    ]
+}
+
+
+def _com_catalogo(frase, conversa=()):
+    passos = [Passo(Chamar("consultar_servicos", {}), resultado=CATALOGO)]
+    return LLMFalso().decidir(frase, [], list(conversa), COM_CATALOGO, passos, HOJE)
+
+
+@pytest.mark.parametrize(
+    "frase",
+    ["Quero agendar um corte amanhã às 14h", "Tem horário livre para corte hoje?", "agendar 10/12"],
+)
+def test_llm_falso_com_catalogo_consulta_os_servicos_primeiro(frase):
+    assert LLMFalso().decidir(frase, [], [], COM_CATALOGO, [], HOJE) == Chamar(
+        "consultar_servicos", {}
+    )
+
+
+def test_llm_falso_com_catalogo_sem_dia_pede_os_dados_sem_chamar_nada():
+    assert LLMFalso().decidir("Quero agendar um corte", [], [], COM_CATALOGO, [], HOJE) == (
+        Responder(PEDIR_DADOS)
+    )
+
+
+@pytest.mark.parametrize(
+    ("frase", "esperada"),
+    [
+        (
+            "Quero agendar um CORTE   Masculino amanhã às 14h",
+            Chamar("agendar", {"servico": "Corte masculino", "inicio": "2026-11-28T14:00"}),
+        ),
+        (
+            "marcar manicure e pedicure amanhã às 9h",
+            Chamar("agendar", {"servico": "Manicure e pedicure", "inicio": "2026-11-28T09:00"}),
+        ),
+        (
+            "marcar manicure amanhã",
+            Chamar("consultar_horarios", {"servico": "Manicure", "dia": "2026-11-28"}),
+        ),
+        (
+            "Tem horário livre para corte feminino amanhã às 14h?",  # ver horário não agenda
+            Chamar("consultar_horarios", {"servico": "Corte feminino", "dia": "2026-11-28"}),
+        ),
+        (
+            "Quero agendar um corte amanhã às 14h",
+            Responder("Temos Corte feminino e Corte masculino. Qual deles?"),
+        ),
+        (
+            "Quero agendar uma massagem amanhã às 14h",
+            Responder(
+                "Os serviços que agendo por aqui são: Corte feminino, Corte masculino, Manicure "
+                "e Manicure e pedicure. Qual deles?"
+            ),
+        ),
+    ],
+)
+def test_llm_falso_escolhe_o_servico_pelo_catalogo(frase, esperada):
+    assert _com_catalogo(frase) == esperada
+
+
+def test_llm_falso_depois_de_perguntar_qual_a_resposta_continua_o_pedido():
+    conversa = [
+        Fala(CLIENTE, "Quero agendar um corte amanhã às 14h"),
+        Fala(ATENDENTE, "Temos Corte feminino e Corte masculino. Qual deles?"),
+    ]
+
+    assert LLMFalso().decidir("masculino amanhã às 14h", [], conversa, COM_CATALOGO, [], HOJE) == (
+        Chamar("consultar_servicos", {})
+    )
+    assert _com_catalogo("masculino amanhã às 14h", conversa) == Chamar(
+        "agendar", {"servico": "Corte masculino", "inicio": "2026-11-28T14:00"}
+    )
+    # Sem a pergunta antes, a mesma frase não é pedido de agenda.
+    assert LLMFalso().decidir("masculino amanhã às 14h", [], [], COM_CATALOGO, [], HOJE) == (
+        Responder(SEM_RESPOSTA)
+    )
+
+
+@pytest.mark.parametrize("resultado", [None, {}, {"servicos": "x"}, {"servicos": [{"nome": 1}]}])
+def test_llm_falso_aguenta_catalogo_fora_do_formato(resultado):
+    passos = [Passo(Chamar("consultar_servicos", {}), resultado=resultado)]
+
+    decisao = LLMFalso().decidir("agendar corte amanhã", [], [], COM_CATALOGO, passos, HOJE)
+
+    assert decisao == Responder(SEM_RESPOSTA)

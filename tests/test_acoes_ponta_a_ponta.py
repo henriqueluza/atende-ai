@@ -98,16 +98,21 @@ def test_cliente_pergunta_horario_agenda_confirma_e_a_equipe_ve_o_registro(salao
     _, funcionamento = salao.cliente("Qual o horário de funcionamento?")
     assert "terça a sábado, das 9h às 19h" in funcionamento
 
+    # "corte" não é um nome do catálogo: o atendente pergunta qual e a resposta continua.
     assert salao.cliente("Tem horário livre para corte amanhã?") == [
-        "Horários livres para corte em 28/11/2026: 09:00, 10:00, 14:00."
+        "Temos Corte feminino, Corte masculino e Corte infantil. Qual deles?"
     ]
-    assert salao.cliente("Quero agendar um corte amanhã às 14h") == [
-        "Confirma corte em 28/11/2026 às 14:00? Responda SIM para confirmar ou NÃO para desistir."
+    assert salao.cliente("Corte masculino amanhã") == [
+        "Horários livres para Corte masculino em 28/11/2026: 09:00, 10:00, 14:00."
+    ]
+    assert salao.cliente("Quero agendar um corte masculino amanhã às 14h") == [
+        "Confirma Corte masculino em 28/11/2026 às 14:00? "
+        "Responda SIM para confirmar ou NÃO para desistir."
     ]
     assert salao.agenda.acoes() == []  # nada acontece antes do "sim"
 
     assert salao.cliente("Sim") == [
-        "Pronto! Seu horário de corte ficou marcado para 28/11/2026 às 14:00."
+        "Pronto! Seu horário de Corte masculino ficou marcado para 28/11/2026 às 14:00."
     ]
 
     [conversa] = salao.equipe.get("/conversas").json()["conversas"]
@@ -116,10 +121,12 @@ def test_cliente_pergunta_horario_agenda_confirma_e_a_equipe_ve_o_registro(salao
     historico = salao.equipe.get(f"/conversas/{conversa['id']}").json()["mensagens"]
     registro = historico[-2]
     assert registro["autor"] == "sistema"
-    assert registro["texto"].startswith("Ação agendar (servico=corte, inicio=2026-11-28T14:00)")
+    assert registro["texto"].startswith(
+        "Ação agendar (servico=Corte masculino, inicio=2026-11-28T14:00)"
+    )
     assert "concluída (agendamento " in registro["texto"]
     assert TELEFONE not in json.dumps(historico)
 
-    assert salao.cliente("Tem horário livre para corte amanhã?") == [
-        "Horários livres para corte em 28/11/2026: 09:00, 10:00."
+    assert salao.cliente("Tem horário livre para corte masculino amanhã?") == [
+        "Horários livres para Corte masculino em 28/11/2026: 09:00, 10:00."
     ]
