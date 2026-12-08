@@ -104,7 +104,7 @@ O desenho está na [ADR 0012](../../docs/adr/0012-acoes-pela-conversa.md). Três
 - **Preço e duração vêm do catálogo.** O modelo escolhe o serviço pelo nome; o servidor devolve o resto.
 - **Horários no fuso do negócio** (`NEGOCIO_FUSO`, padrão `America/Sao_Paulo`), no texto `AAAA-MM-DD` e `AAAA-MM-DDTHH:MM`, sem deslocamento.
 
-`consultar_horarios` e `consultar_agendamentos` só consultam. `agendar` e `cancelar_agendamento` mudam a agenda: o atendente só as chama depois que o cliente confirmou, e quem decide se houve confirmação é o código do atendente, não o modelo.
+`consultar_servicos`, `consultar_horarios` e `consultar_agendamentos` só consultam. `agendar` e `cancelar_agendamento` mudam a agenda: o atendente só as chama depois que o cliente confirmou, e quem decide se houve confirmação é o código do atendente, não o modelo.
 
 ### Catálogo de serviços
 
@@ -135,6 +135,23 @@ preco_centavos = 8000  # R$ 80,00
 Arquivo ausente, maior que 64 KB, fora do UTF-8, com campo desconhecido ou valor fora das regras: o servidor não sobe. A mensagem diz onde está o problema e não repete o conteúdo do arquivo. Depois de editar, reinicie o servidor (`docker compose restart mcp-server`).
 
 O nome do serviço é comparado sem diferenciar maiúsculas, acentos e espaços repetidos: `"esmaltacao em gel"` encontra `"Esmaltação em gel"`.
+
+### `consultar_servicos`
+
+Os serviços do catálogo. Não tem entrada.
+
+Saída: a lista `servicos`, na ordem do catálogo.
+
+```json
+{
+  "servicos": [
+    { "nome": "Corte feminino", "duracao_minutos": 60, "preco_centavos": 8000 },
+    { "nome": "Corte masculino", "duracao_minutos": 30, "preco_centavos": 4500 }
+  ]
+}
+```
+
+Os nomes devolvidos são exatamente os que `consultar_horarios` e `agendar` aceitam em `servico`. O atendente consulta esta lista para traduzir o que o cliente escreveu ("corte") num serviço do catálogo ("Corte masculino"), em vez de adivinhar. As outras ferramentas não fazem busca aproximada: um nome fora do catálogo recebe "Serviço não encontrado. Temos: …".
 
 ### `consultar_horarios`
 

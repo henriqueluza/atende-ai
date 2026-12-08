@@ -73,6 +73,10 @@ class ServicoDoCatalogo(BaseModel):
     preco_centavos: int
 
 
+class RespostaServicos(BaseModel):
+    servicos: list[ServicoDoCatalogo] = Field(description="Os serviços, na ordem do catálogo")
+
+
 class RespostaHorarios(BaseModel):
     servico: ServicoDoCatalogo
     dia: str = Field(description="AAAA-MM-DD")
@@ -96,7 +100,17 @@ class RespostaAgendamento(BaseModel):
 
 
 def registrar(servidor: MCPServer, agenda: Agenda) -> None:
-    """Acrescenta as quatro ferramentas de agenda ao servidor."""
+    """Acrescenta as ferramentas de agenda ao servidor."""
+
+    @servidor.tool(
+        description=(
+            "Lista os serviços do catálogo, com duração e preço. Os nomes devolvidos são os que "
+            "consultar_horarios e agendar aceitam no campo servico. Só consulta."
+        )
+    )
+    async def consultar_servicos() -> RespostaServicos:
+        # Só lê o catálogo, que já está na memória: não passa pelo banco.
+        return RespostaServicos(servicos=[_servico(s) for s in agenda.catalogo.servicos])
 
     @servidor.tool(
         description=(

@@ -20,6 +20,7 @@ pytestmark = pytest.mark.anyio
 
 FERRAMENTAS = {
     "buscar_conhecimento",
+    "consultar_servicos",
     "consultar_horarios",
     "consultar_agendamentos",
     "agendar",
@@ -54,16 +55,59 @@ def _texto(resposta) -> str:
 # --- O contrato ----------------------------------------------------------------------------
 
 
-async def test_as_quatro_ferramentas_aparecem_com_as_entradas_do_contrato(cliente_mcp):
+async def test_as_ferramentas_de_agenda_aparecem_com_as_entradas_do_contrato(cliente_mcp):
     ferramentas = {f.name: f.input_schema for f in (await cliente_mcp.list_tools()).tools}
 
     assert set(ferramentas) == FERRAMENTAS
+    assert ferramentas["consultar_servicos"].get("properties", {}) == {}
+    assert ferramentas["consultar_servicos"].get("required", []) == []
     assert set(ferramentas["consultar_horarios"]["properties"]) == {"servico", "dia"}
     assert set(ferramentas["consultar_agendamentos"]["properties"]) == {"cliente"}
     assert set(ferramentas["agendar"]["properties"]) == {"cliente", "servico", "inicio"}
     assert set(ferramentas["cancelar_agendamento"]["properties"]) == {"cliente", "agendamento"}
     cliente = ferramentas["agendar"]["properties"]["cliente"]
     assert cliente["pattern"] == "^[A-Za-z0-9-]{1,64}$"
+
+
+async def test_consultar_servicos_devolve_o_catalogo_de_exemplo_na_ordem(cliente_mcp):
+    resposta = await _chamar(cliente_mcp, "consultar_servicos")
+
+    assert resposta.is_error is False
+    servicos = resposta.structured_content["servicos"]
+    catalogo = ler_catalogo(CATALOGO_DE_EXEMPLO).servicos
+    assert servicos == [
+        {"nome": s.nome, "duracao_minutos": s.duracao_minutos, "preco_centavos": s.preco_centavos}
+        for s in catalogo
+    ]
+    assert servicos[:2] == [
+        {"nome": "Corte feminino", "duracao_minutos": 60, "preco_centavos": 8000},
+        {"nome": "Corte masculino", "duracao_minutos": 30, "preco_centavos": 4500},
+    ]
+
+
+async def test_todo_nome_de_consultar_servicos_e_aceito_por_consultar_horarios(cliente_mcp):
+    servicos = (await _chamar(cliente_mcp, "consultar_servicos")).structured_content["servicos"]
+
+    assert len(servicos) == 14
+    for servico in servicos:
+        resposta = await _chamar(
+            cliente_mcp, "consultar_horarios", servico=servico["nome"], dia="2027-03-03"
+        )
+        assert resposta.is_error is False, servico["nome"]
+        assert resposta.structured_content["servico"] == servico
+
+
+async def test_nome_aproximado_continua_recusado_com_a_lista_do_catalogo(cliente_mcp):
+    resposta = await _chamar(cliente_mcp, "consultar_horarios", servico="corte", dia="2027-03-03")
+
+    assert resposta.is_error is True
+    assert "Serviço não encontrado. Temos: Corte feminino, Corte masculino" in _texto(resposta)
+
+
+async def test_consultar_servicos_ignora_argumentos_e_nao_revela_mais_nada(cliente_mcp):
+    resposta = await _chamar(cliente_mcp, "consultar_servicos", cliente="outro", visibilidade="x")
+
+    assert set(resposta.structured_content) == {"servicos"}
 
 
 async def test_consultar_horarios_devolve_o_servico_do_catalogo_e_os_livres(cliente_mcp):
@@ -248,6 +292,7 @@ def pela_rede(agenda):
 
 
 CHAMADAS = [
+    _chamada("consultar_servicos"),
     _chamada("consultar_horarios", servico="Escova", dia="2027-03-03"),
     _chamada("consultar_agendamentos", cliente=CLIENTE_A),
     _chamada("agendar", cliente=CLIENTE_A, servico="Escova", inicio="2027-03-03T10:00"),
@@ -270,11 +315,14 @@ def test_com_o_token_as_ferramentas_rodam_pela_rede(pela_rede, como_atendente):
     cabecalhos = ACEITA | como_atendente
 
     listagem = pela_rede.post("/mcp", json=_rpc("tools/list"), headers=cabecalhos).json()
-    marcado = pela_rede.post("/mcp", json=CHAMADAS[2], headers=cabecalhos).json()["result"]
-    lista = pela_rede.post("/mcp", json=CHAMADAS[1], headers=cabecalhos).json()["result"]
-    livres = pela_rede.post("/mcp", json=CHAMADAS[0], headers=cabecalhos).json()["result"]
+    servicos = pela_rede.post("/mcp", json=CHAMADAS[0], headers=cabecalhos).json()["result"]
+    marcado = pela_rede.post("/mcp", json=CHAMADAS[3], headers=cabecalhos).json()["result"]
+    lista = pela_rede.post("/mcp", json=CHAMADAS[2], headers=cabecalhos).json()["result"]
+    livres = pela_rede.post("/mcp", json=CHAMADAS[1], headers=cabecalhos).json()["result"]
 
     assert {f["name"] for f in listagem["result"]["tools"]} == FERRAMENTAS
+    assert servicos["isError"] is False
+    assert servicos["structuredContent"]["servicos"][0]["nome"] == "Corte feminino"
     assert marcado["isError"] is False
     assert marcado["structuredContent"]["agendamento"]["inicio"] == "2027-03-03T10:00"
     assert lista["structuredContent"]["agendamentos"] == [
