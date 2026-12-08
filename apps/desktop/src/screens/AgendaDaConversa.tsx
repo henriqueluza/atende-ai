@@ -25,30 +25,49 @@ export type LinhaDaAgenda =
   | { tipo: 'cobranca'; cobranca: CobrancaDoCliente; devolver: number };
 
 /**
- * Dinheiro a devolver: cobrança paga cujo horário o servidor diz que foi cancelado. Sai só da
- * cobrança, porque a lista de horários traz apenas os futuros e marcados. Situação desconhecida
- * (null, servidor antigo) não afirma nada: a cobrança paga aparece sem destaque.
+ * A agenda é relida a cada 30 s (a conversa, a cada 5): cada leitura custa várias chamadas ao
+ * servidor de ferramentas, e horário e cobrança mudam devagar.
  */
-export const aDevolver = (c: CobrancaDoCliente) => c.situacao === 'paga' && c.agendamentoSituacao === 'cancelado';
+export const INTERVALO_DA_AGENDA = 30_000;
 
-const somaADevolver = (cobrancas: CobrancaDoCliente[]) =>
-  cobrancas.reduce((soma, c) => soma + (aDevolver(c) ? c.valorCentavos : 0), 0);
+/**
+ * Dinheiro a devolver: cobrança paga cujo horário foi cancelado, segundo a própria cobrança ou,
+ * se ela não diz, segundo o horário de mesmo id na lista. Situação desconhecida dos dois lados
+ * (null, servidor antigo, horário fora da lista) não afirma nada: não há destaque.
+ */
+export const aDevolver = (c: CobrancaDoCliente, horario?: HorarioDoCliente) =>
+  c.situacao === 'paga' && (c.agendamentoSituacao === 'cancelado' || horario?.situacao === 'cancelado');
+
+/**
+ * Paga, sem a situação do horário e sem o horário na lista: não dá para saber se há o que devolver.
+ * A linha diz isso, em vez de parecer que está tudo certo.
+ */
+export const situacaoDesconhecida = (c: CobrancaDoCliente) => c.situacao === 'paga' && c.agendamentoSituacao === null;
 
 /**
  * As linhas que a tela mostra: cada horário marcado com as suas cobranças embaixo, e as cobranças
  * cujo horário não está na lista (cancelado, já passado ou sem horário) em linha própria.
  * O que tem dinheiro a devolver vem primeiro; depois os horários e as outras cobranças, por data.
- * Totais saem daqui, nunca são contados à parte.
+ * Totais saem daqui, nunca são contados à parte. Os ids já chegam sem repetição (lerAgenda).
  */
 export function linhasDaAgenda(agenda: AgendaDaConversa): LinhaDaAgenda[] {
+  const porHorario = new Map<string, CobrancaDoCliente[]>();
   const ids = new Set(agenda.agendamentos.map((h) => h.id));
+  const avulsas: LinhaDaAgenda[] = [];
+  for (const cobranca of agenda.cobrancas) {
+    if (cobranca.agendamento !== null && ids.has(cobranca.agendamento)) {
+      const doHorario = porHorario.get(cobranca.agendamento);
+      if (doHorario) doHorario.push(cobranca);
+      else porHorario.set(cobranca.agendamento, [cobranca]);
+    } else {
+      avulsas.push({ tipo: 'cobranca', cobranca, devolver: aDevolver(cobranca) ? cobranca.valorCentavos : 0 });
+    }
+  }
   const horarios: LinhaDaAgenda[] = agenda.agendamentos.map((horario) => {
-    const cobrancas = agenda.cobrancas.filter((c) => c.agendamento === horario.id);
-    return { tipo: 'horario', horario, cobrancas, devolver: somaADevolver(cobrancas) };
+    const cobrancas = porHorario.get(horario.id) ?? [];
+    const devolver = cobrancas.reduce((soma, c) => soma + (aDevolver(c, horario) ? c.valorCentavos : 0), 0);
+    return { tipo: 'horario', horario, cobrancas, devolver };
   });
-  const avulsas: LinhaDaAgenda[] = agenda.cobrancas
-    .filter((c) => c.agendamento === null || !ids.has(c.agendamento))
-    .map((cobranca) => ({ tipo: 'cobranca', cobranca, devolver: somaADevolver([cobranca]) }));
   const ordem = (l: LinhaDaAgenda) => [
     l.devolver > 0 ? 0 : 1,
     l.tipo === 'horario' ? 0 : 1,
@@ -65,7 +84,7 @@ export function linhasDaAgenda(agenda: AgendaDaConversa): LinhaDaAgenda[] {
 /** Quanto a equipe precisa devolver, somado das linhas. */
 export const totalADevolver = (linhas: LinhaDaAgenda[]) => linhas.reduce((soma, l) => soma + l.devolver, 0);
 
-/** Igual o bastante para não redesenhar na atualização de 5 em 5 segundos. */
+/** Igual o bastante para não redesenhar a cada releitura. */
 export const mesmaAgenda = (a: AgendaDaConversa, b: AgendaDaConversa) => JSON.stringify(a) === JSON.stringify(b);
 
 interface Propriedades {
@@ -149,6 +168,16 @@ export function PainelDaAgenda({
   );
 }
 
+/** A pílula da direita é a situação do horário; o leitor de tela ouve "Horário: Cancelado". */
+function SituacaoDoHorarioMarca({ situacao }: { situacao: SituacaoDoHorario }) {
+  return (
+    <span className={CLASSE_DO_HORARIO[situacao]}>
+      <span className="so-leitor">Horário: </span>
+      {NOME_DO_HORARIO[situacao]}
+    </span>
+  );
+}
+
 function AvisoDeDevolucao({ valor }: { valor: number }) {
   return (
     <p className="devolver">
@@ -186,7 +215,7 @@ function LinhaDoHorario({ horario, cobrancas, devolver }: Omit<Extract<LinhaDaAg
         ))}
         {devolver > 0 && <AvisoDeDevolucao valor={devolver} />}
       </div>
-      <span className={CLASSE_DO_HORARIO[horario.situacao]}>{NOME_DO_HORARIO[horario.situacao]}</span>
+      <SituacaoDoHorarioMarca situacao={horario.situacao} />
     </li>
   );
 }
@@ -208,12 +237,13 @@ function LinhaDaCobrancaAvulsa({ cobranca, devolver }: Omit<Extract<LinhaDaAgend
           ) : (
             <span>Sem horário informado</span>
           )}
+          {situacaoDesconhecida(cobranca) && <span>Situação do horário não informada</span>}
         </p>
         <LinhaDaCobranca cobranca={cobranca} />
         {devolver > 0 && <AvisoDeDevolucao valor={devolver} />}
       </div>
       {/* Situação do horário só quando o servidor diz; sem ela, nada é afirmado. */}
-      {situacao && <span className={CLASSE_DO_HORARIO[situacao]}>{NOME_DO_HORARIO[situacao]}</span>}
+      {situacao && <SituacaoDoHorarioMarca situacao={situacao} />}
     </li>
   );
 }

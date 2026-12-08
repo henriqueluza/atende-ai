@@ -13,7 +13,7 @@ import { Menu } from '../components/Menu';
 import { andamentosDaConversa, emAndamento } from '../api/salvamentos';
 import { irPara, mensagemDe, useApp, useAtualizacao, useSalvamentos } from '../contexto';
 import { diaDe, horaDe, plural, quandoCurto, score, partesDoTrecho } from '../texto';
-import { HorariosECobrancas, mesmaAgenda } from './AgendaDaConversa';
+import { HorariosECobrancas, INTERVALO_DA_AGENDA, mesmaAgenda } from './AgendaDaConversa';
 import { ApagarConversa } from './ApagarConversa';
 import { ArquivosDaConversa } from './ArquivosDaConversa';
 
@@ -188,8 +188,12 @@ function Atendimento({
 }) {
   const { servidor, avisar, salvamentos } = useApp();
   const detalhe = useAtualizacao(() => servidor.detalharConversa(id), [servidor, id], { igual: mesmaConversa });
-  // Atualiza no mesmo ritmo da conversa; sem mudança, não redesenha (foco, texto e rolagem ficam).
-  const agenda = useAtualizacao(() => servidor.agendaDaConversa(id), [servidor, id], { igual: mesmaAgenda });
+  // Mais devagar que a conversa (cada leitura custa chamadas ao servidor de ferramentas); sem
+  // mudança, não redesenha (foco, texto e rolagem ficam).
+  const agenda = useAtualizacao(() => servidor.agendaDaConversa(id), [servidor, id], {
+    intervalo: INTERVALO_DA_AGENDA,
+    igual: mesmaAgenda,
+  });
   const todosOsSalvamentos = useSalvamentos();
   const andamentos = useMemo(() => andamentosDaConversa(todosOsSalvamentos, id), [todosOsSalvamentos, id]);
   const [apagando, definirApagando] = useState(false);

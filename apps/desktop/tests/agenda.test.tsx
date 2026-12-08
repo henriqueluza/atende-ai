@@ -7,11 +7,21 @@ import { describe, expect, it } from 'vitest';
 import { criarBackend } from '../electron/backend.mjs';
 import { ErroDoServidor, type AgendaDaConversa, type CobrancaDoCliente } from '../src/api';
 import { criarServidorDeExemplo } from '../src/api/exemplo';
-import { criarServidorReal, horarioValido, lerAgenda, lerCobranca, lerHorario, type Ponte } from '../src/api/real';
+import {
+  LIMITE_DA_LISTA_DA_AGENDA,
+  criarServidorReal,
+  horarioValido,
+  lerAgenda,
+  lerCobranca,
+  lerHorario,
+  type Ponte,
+} from '../src/api/real';
 import {
   HorariosECobrancas,
+  INTERVALO_DA_AGENDA,
   PainelDaAgenda,
   aDevolver,
+  situacaoDesconhecida,
   linhasDaAgenda,
   mesmaAgenda,
   totalADevolver,
@@ -239,6 +249,62 @@ describe('agendaDaConversa (cliente da tela)', () => {
   });
 });
 
+describe('agenda grande ou repetida', () => {
+  const horario = (i: number, id = `h${i}`) => ({ id, servico: 'Corte', inicio: '2026-12-11T10:00', fim: '2026-12-11T11:00', situacao: 'cancelado' });
+  const cobranca = (i: number, agendamento: string, id = `c${i}`) => ({
+    id, agendamento, servico: 'Corte', valor_centavos: 16_000, situacao: 'paga', inicio: '2026-12-11T10:00', agendamento_situacao: 'cancelado',
+  });
+
+  it(`cada lista para em ${LIMITE_DA_LISTA_DA_AGENDA} itens; o resto é descartado`, () => {
+    const enorme = Array.from({ length: 20_000 }, (_, i) => i);
+    const agenda = lerAgenda({ disponivel: true, agendamentos: enorme.map((i) => horario(i)), cobrancas: enorme.map((i) => cobranca(i, `h${i}`)) })!;
+    expect(LIMITE_DA_LISTA_DA_AGENDA).toBe(200);
+    expect(agenda.agendamentos).toHaveLength(200);
+    expect(agenda.cobrancas).toHaveLength(200);
+    expect(agenda.agendamentos.at(-1)!.id).toBe('h199');
+    // item inválido não conta para o teto
+    const comRuins = lerAgenda({ disponivel: true, agendamentos: [{ id: 'ruim' }, ...enorme.slice(0, 300).map((i) => horario(i))], cobrancas: [] })!;
+    expect(comRuins.agendamentos[0].id).toBe('h0');
+    expect(comRuins.agendamentos).toHaveLength(200);
+  });
+
+  it('id repetido é descartado (fica o primeiro): nada de valor dobrado nem chave repetida', () => {
+    const agenda = lerAgenda({
+      disponivel: true,
+      agendamentos: [horario(1, 'X'), { ...horario(2, 'X'), servico: 'Outro' }],
+      cobrancas: [cobranca(1, 'X', 'Y'), { ...cobranca(2, 'X', 'Y'), valor_centavos: 99_999 }],
+    })!;
+    expect(agenda.agendamentos.map((h) => h.servico)).toEqual(['Corte']);
+    expect(agenda.cobrancas.map((c) => c.valorCentavos)).toEqual([16_000]);
+    const linhas = linhasDaAgenda(agenda);
+    expect(totalADevolver(linhas)).toBe(16_000);
+    const html = renderToStaticMarkup(<HorariosECobrancas conversa={CONVERSA} agenda={agenda} erro={null} semConexao={false} />);
+    expect(html).toMatch(/Devolver R\$\s160,00</);
+    expect(html).not.toMatch(/320,00/);
+  });
+
+  it('cada cobrança vai para o seu horário, também no teto (índice por horário, sem busca aninhada)', () => {
+    const ids = Array.from({ length: 200 }, (_, i) => i);
+    const bruto = {
+      disponivel: true,
+      agendamentos: ids.map((i) => ({ ...horario(i), situacao: 'marcado' })),
+      cobrancas: ids.map((i) => ({ ...cobranca(i, `h${199 - i}`), agendamento_situacao: 'marcado' })),
+    };
+    const comeco = performance.now();
+    const linhas = linhasDaAgenda(lerAgenda(bruto)!);
+    const html = renderToStaticMarkup(<HorariosECobrancas conversa={CONVERSA} agenda={lerAgenda(bruto)} erro={null} semConexao={false} />);
+    const gasto = performance.now() - comeco;
+    expect(linhas).toHaveLength(200);
+    for (const linha of linhas) {
+      expect(linha.tipo).toBe('horario');
+      if (linha.tipo === 'horario') expect(linha.cobrancas.map((c) => c.agendamento)).toEqual([linha.horario.id]);
+    }
+    expect(html.match(/<li /g)).toHaveLength(200);
+    // folga larga para máquina lenta de CI; com 20 mil itens sem teto, eram segundos
+    expect(gasto).toBeLessThan(1_000);
+  });
+});
+
 // --- Linhas, valores e datas ---
 
 describe('linhas da agenda', () => {
@@ -262,13 +328,20 @@ describe('linhas da agenda', () => {
     expect(aDevolver(cobranca({ situacao: 'cancelada' }))).toBe(false);
     const soCancelado: AgendaDaConversa = { disponivel: true, agendamentos: [], cobrancas: [cobranca({})] };
     expect(totalADevolver(linhasDaAgenda(soCancelado))).toBe(4_500);
-    // horário na lista como marcado não muda o que a cobrança diz (e cancelado na lista sem a cobrança dizer, também não)
-    const agenda: AgendaDaConversa = {
-      disponivel: true,
-      agendamentos: [{ id: 'b', servico: 'Corte', inicio: '2026-12-11T10:00', fim: '2026-12-11T11:00', situacao: 'cancelado' }],
-      cobrancas: [cobranca({ id: '1', agendamento: 'b', agendamentoSituacao: null })],
-    };
-    expect(totalADevolver(linhasDaAgenda(agenda))).toBe(0);
+  });
+
+  it('a cobrança não diz, mas o horário de mesmo id na lista está cancelado: também é devolução', () => {
+    const cobranca = (c: Partial<CobrancaDoCliente>): CobrancaDoCliente => ({
+      id: '1', agendamento: 'b', servico: 'Corte', valorCentavos: 4_500, situacao: 'paga', inicio: null, agendamentoSituacao: null, ...c,
+    });
+    const horario = (situacao: 'marcado' | 'cancelado') => ({ id: 'b', servico: 'Corte', inicio: '2026-12-11T10:00', fim: '2026-12-11T11:00', situacao });
+    const total = (h: ReturnType<typeof horario>, c: CobrancaDoCliente) =>
+      totalADevolver(linhasDaAgenda({ disponivel: true, agendamentos: [h], cobrancas: [c] }));
+    expect(total(horario('cancelado'), cobranca({}))).toBe(4_500);
+    expect(total(horario('cancelado'), cobranca({ situacao: 'pendente' }))).toBe(0);
+    expect(total(horario('marcado'), cobranca({}))).toBe(0);
+    expect(total(horario('marcado'), cobranca({ agendamentoSituacao: 'cancelado' }))).toBe(4_500);
+    expect(aDevolver(cobranca({}), horario('cancelado'))).toBe(true);
   });
 
   it('valores em reais e datas como relógio de parede, sem converter fuso', () => {
@@ -366,7 +439,26 @@ describe('horários e cobranças na conversa aberta', () => {
     const pedicure = html.slice(html.lastIndexOf('<li', html.indexOf('Pedicure')), html.indexOf('</li>', html.indexOf('Pedicure')));
     expect(pedicure).toContain('>Paga<');
     expect(pedicure).toContain('Sem horário informado');
-    expect(pedicure).not.toMatch(/Devolver|Cancelado|Marcado|data-situacao|data-devolver/);
+    // diz que não sabe, em vez de parecer que está tudo certo
+    expect(pedicure).toContain('Situação do horário não informada');
+    expect(pedicure).not.toMatch(/Devolver|Cancelado|Marcado|data-situacao|data-devolver|pilula pos">.*Horário/);
+    expect(situacaoDesconhecida(AGENDA.cobrancas.find((c) => c.id === 'c5')!)).toBe(true);
+  });
+
+  it('"situação não informada" só para cobrança paga cujo horário não se conhece', () => {
+    const html = desenhar();
+    expect(html.match(/Situação do horário não informada/g)).toHaveLength(1); // só a Pedicure
+    // pendente ou cancelada sem a situação do horário: nada a dizer
+    expect(situacaoDesconhecida({ ...AGENDA.cobrancas[0], situacao: 'pendente', agendamentoSituacao: null })).toBe(false);
+    // horário na lista: a pílula dele já diz a situação, a linha da cobrança não repete
+    const naLista = lerAgenda({ ...RESPOSTA, cobrancas: [{ ...RESPOSTA.cobrancas[0], situacao: 'paga', agendamento_situacao: null }] })!;
+    expect(desenhar({ agenda: naLista })).not.toContain('Situação do horário não informada');
+  });
+
+  it('a pílula da direita diz ao leitor de tela que é a situação do horário', () => {
+    const html = desenhar();
+    expect(html).toContain('<span class="pilula pos"><span class="so-leitor">Horário: </span>Marcado</span>');
+    expect(html).toContain('<span class="pilula"><span class="so-leitor">Horário: </span>Cancelado</span>');
   });
 
   it('sem nada a devolver, não há aviso de devolução', () => {
@@ -519,5 +611,19 @@ describe('agenda de exemplo', () => {
     await expect(servidor.agendaDaConversa('__proto__')).rejects.toMatchObject({ tipo: 'recusado' });
     await servidor.excluirConversa(conversa(1));
     await expect(servidor.agendaDaConversa(conversa(1))).rejects.toMatchObject({ tipo: 'recusado' });
+  });
+});
+
+describe('ritmo da releitura', () => {
+  it('a agenda é relida a cada 30 s; a conversa continua a cada 5 s', () => {
+    expect(INTERVALO_DA_AGENDA).toBe(30_000);
+    const conversas = readFileSync(new URL('../src/screens/Conversas.tsx', import.meta.url), 'utf8');
+    const daAgenda = /useAtualizacao\(\(\) => servidor\.agendaDaConversa\(id\),[^;]*;/.exec(conversas)?.[0] ?? '';
+    expect(daAgenda).toContain('intervalo: INTERVALO_DA_AGENDA');
+    const daConversa = /useAtualizacao\(\(\) => servidor\.detalharConversa\(id\),[^;]*;/.exec(conversas)?.[0] ?? '';
+    expect(daConversa).not.toBe('');
+    expect(daConversa).not.toContain('intervalo');
+    const contexto = readFileSync(new URL('../src/contexto.tsx', import.meta.url), 'utf8');
+    expect(contexto).toContain('{ intervalo = 5000, igual }');
   });
 });

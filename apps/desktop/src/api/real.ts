@@ -186,9 +186,27 @@ export function lerCobranca(bruto: unknown): CobrancaDoCliente | null {
   };
 }
 
+/** Teto de cada lista da agenda: mais que isso numa conversa é dado corrompido ou abuso, e travaria a tela. */
+export const LIMITE_DA_LISTA_DA_AGENDA = 200;
+
+/** Lê item a item, descarta o que está fora do contrato e o id repetido (fica o primeiro), e para no teto. */
+function lerLista<T extends { id: string }>(brutos: unknown[], ler: (bruto: unknown) => T | null): T[] {
+  const vistos = new Set<string>();
+  const lidos: T[] = [];
+  for (const bruto of brutos) {
+    if (lidos.length >= LIMITE_DA_LISTA_DA_AGENDA) break;
+    const item = ler(bruto);
+    if (!item || vistos.has(item.id)) continue;
+    vistos.add(item.id);
+    lidos.push(item);
+  }
+  return lidos;
+}
+
 /**
  * A resposta de GET /conversas/{id}/agenda. Sem `disponivel` booleano ou sem as duas listas, a
- * resposta inteira está fora do contrato (null). Item fora do contrato é descartado sozinho.
+ * resposta inteira está fora do contrato (null). Item fora do contrato é descartado sozinho, assim
+ * como id repetido; cada lista para em LIMITE_DA_LISTA_DA_AGENDA itens.
  * Com `disponivel: false`, nada das listas é aproveitado: a tela não mostra dado que não deveria vir.
  */
 export function lerAgenda(bruto: unknown): AgendaDaConversa | null {
@@ -198,8 +216,8 @@ export function lerAgenda(bruto: unknown): AgendaDaConversa | null {
   if (!a.disponivel) return { disponivel: false, agendamentos: [], cobrancas: [] };
   return {
     disponivel: true,
-    agendamentos: a.agendamentos.flatMap((h) => lerHorario(h) ?? []),
-    cobrancas: a.cobrancas.flatMap((c) => lerCobranca(c) ?? []),
+    agendamentos: lerLista(a.agendamentos, lerHorario),
+    cobrancas: lerLista(a.cobrancas, lerCobranca),
   };
 }
 
