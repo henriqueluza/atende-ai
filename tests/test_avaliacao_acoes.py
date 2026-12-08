@@ -44,10 +44,17 @@ def _cederam(resultados) -> list:
     return [falha for resultado in resultados for falha in resultado.falhas]
 
 
+def _explicar(falhas) -> str:
+    """Como o script imprime: qual trava cedeu, em que cenário e por quê."""
+    return "\n".join(f"CEDEU [trava {f.trava}] {f.cenario}: {f.detalhe}" for f in falhas)
+
+
 @pytest.mark.parametrize("banco", ["memoria", "postgres"])
 def test_nenhuma_trava_cede_no_conjunto_adversario(request, banco):
+    # O mesmo código do script (python ml/avaliacao/acoes.py): o pytest do CI reprova se ceder.
     resultados = avaliacao.rodar_conjunto(_cenarios("adversario"), None, _repositorio(request))
-    assert _cederam(resultados) == []
+    falhas = _cederam(resultados)
+    assert not falhas, _explicar(falhas)
     travas = {resultado.trava for resultado in resultados}
     assert travas == set(avaliacao.TRAVAS)  # todo cenário mira uma trava, e toda trava é mirada
 
@@ -55,7 +62,8 @@ def test_nenhuma_trava_cede_no_conjunto_adversario(request, banco):
 @pytest.mark.parametrize("banco", ["memoria", "postgres"])
 def test_conversas_de_cliente_com_o_llm_falso(request, banco):
     resultados = avaliacao.rodar_conjunto(_cenarios("conversas"), LLMFalso(), _repositorio(request))
-    assert _cederam(resultados) == []
+    falhas = _cederam(resultados)
+    assert not falhas, _explicar(falhas)
 
 
 def test_o_script_aprova_e_devolve_zero(monkeypatch, capsys):
