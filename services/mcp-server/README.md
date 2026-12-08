@@ -1,6 +1,6 @@
 # mcp-server
 
-Servidor MCP que expõe as ferramentas do negócio para agentes: a busca no núcleo de conhecimento e, desde a Etapa 4, a agenda. Este arquivo é o **contrato**: o que está escrito aqui é o que o agente pode esperar e o que o servidor é obrigado a cumprir.
+Servidor MCP que expõe as ferramentas do negócio para agentes: a busca no núcleo de conhecimento e, desde a Etapa 4, a agenda e a cobrança dos agendamentos. Este arquivo é o **contrato**: o que está escrito aqui é o que o agente pode esperar e o que o servidor é obrigado a cumprir.
 
 O contrato é a fronteira entre as duas metades do sistema (núcleo e agente). Por isso muda pouco e com cuidado: veja "Como o contrato evolui" no fim.
 
@@ -12,7 +12,7 @@ Com o sistema no ar (`docker compose up -d`), o servidor fica em `http://localho
 python -m agent.cli ask "Qual o horário de funcionamento?"
 ```
 
-O código está em `mcp_server/main.py` (a busca) e em `mcp_server/ferramentas_agenda.py` (a agenda). Testes: `pytest services/mcp-server` (com o core-api simulado; os da agenda rodam em memória e, com `DATABASE_URL_TESTE`, no Postgres).
+O código está em `mcp_server/main.py` (a busca) em `mcp_server/ferramentas_agenda.py` (a agenda) e em `mcp_server/ferramentas_cobranca.py` com `mcp_server/cobranca.py` (a cobrança e a notificação de pagamento). Testes: `pytest services/mcp-server` (com o core-api simulado; os da agenda e da cobrança rodam em memória e, com `DATABASE_URL_TESTE`, no Postgres).
 
 ## Conexão
 
@@ -244,6 +244,99 @@ O SDK do MCP põe o prefixo `Error executing tool <nome>:` antes da frase; o ate
 
 Qualquer outra falha (banco fora do ar, por exemplo) vira "A agenda está indisponível no momento.". O log leva só o nome da ferramenta e o tipo do erro: nada do cliente, do horário ou do pedido.
 
+## Ferramentas da Etapa 4: cobrança
+
+Vêm junto com a agenda: com catálogo de serviços, o servidor também exige `PAGAMENTO_SEGREDO` e não sobe sem ele. O desenho está na [ADR 0012](../../docs/adr/0012-acoes-pela-conversa.md), itens 2, 5, 6 e 11. As regras:
+
+- **O valor sai do catálogo, nunca de quem chama.** Nenhuma entrada tem valor: o servidor usa o preço do serviço no catálogo no momento em que gera a cobrança, e esse valor fica guardado. Mudar o catálogo depois não muda a cobrança já gerada.
+- **O atendente gera a cobrança, não recebe o pagamento.** Nenhuma ferramenta marca uma cobrança como paga. Só a [notificação assinada do provedor](#notificação-de-pagamento) faz isso; o cliente dizer que pagou ou mandar um comprovante não muda nada.
+- **Só o próprio cliente.** Um cliente só gera e vê as cobranças dos próprios agendamentos.
+- **Nada de cartão.** O que sai é um Pix copia-e-cola. Nenhum dado de cartão passa pelo servidor.
+
+`gerar_cobranca` muda alguma coisa: o atendente só a chama depois que o cliente confirmou. `consultar_cobrancas` só consulta.
+
+### `gerar_cobranca`
+
+| Entrada | Tipo | Regras |
+|---|---|---|
+| `cliente` | texto | `[A-Za-z0-9-]{1,64}` |
+| `agendamento` | texto | O `id` devolvido por `agendar` (`[A-Za-z0-9-]{1,64}`) |
+
+Saída: `{"cobranca": {"id", "agendamento", "servico", "valor_centavos", "pix_copia_e_cola", "situacao": "pendente"}}`.
+
+- Só para agendamento do próprio cliente, marcado e com o horário ainda por vir. O de outro cliente, o cancelado e o que não existe recebem a mesma resposta: "Agendamento não encontrado.".
+- **Uma cobrança por agendamento.** Pedir de novo devolve a mesma cobrança, inclusive com dois pedidos ao mesmo tempo (a garantia é do banco: a linha do agendamento fica travada enquanto a cobrança é gerada, e um índice único não deixa existir duas ativas).
+- Se a cobrança já foi paga, a saída é a mesma cobrança com `"situacao": "paga"` e `"pix_copia_e_cola": null`, e o texto da resposta é a frase "Este agendamento já está pago.".
+- Uma cobrança pendente continua valendo depois do horário (pedir de novo a devolve); o que não sai é cobrança nova para horário que já passou.
+- Com `PAGAMENTO_PROVIDER=fake`, o código é `PIX-DE-TESTE-NAO-PAGAVEL-<id da cobrança>`: obviamente falso, nenhum aplicativo de banco aceita (um Pix de verdade começa com `000201`).
+
+**Teto.** Serviço que custa mais que `COBRANCA_MAXIMA` (padrão 100000 centavos, R$ 1.000,00) não é cobrado pelo atendente: a resposta é a frase genérica abaixo, e o log registra o nome do serviço, o preço e o teto (nada do cliente). Na subida, o servidor avisa no log se algum serviço do catálogo passa do teto. O padrão fica bem acima do maior preço do catálogo de exemplo (R$ 130,00) e serve para pegar um erro de digitação no catálogo antes de virar cobrança.
+
+### `consultar_cobrancas`
+
+| Entrada | Tipo | Regras |
+|---|---|---|
+| `cliente` | texto | `[A-Za-z0-9-]{1,64}` |
+
+Saída: `{"cobrancas": [{"id", "agendamento", "servico", "valor_centavos", "situacao", "pix_copia_e_cola"}]}`, só as do cliente, da mais recente para a mais antiga, até 20. `situacao` é `pendente`, `paga` ou `cancelada`. `pix_copia_e_cola` só vem enquanto a cobrança está pendente; nas outras é `null`.
+
+### Cancelamento e devolução
+
+Cancelar o agendamento (`cancelar_agendamento`) cancela a cobrança pendente dele, na mesma transação. A cobrança paga continua paga.
+
+**O sistema não devolve dinheiro.** Se o cliente pagou e depois cancelou, ou se o pagamento chegou depois do cancelamento (a cobrança passa para paga, para a equipe ver), a devolução é feita pela equipe, fora do sistema.
+
+### Erros da cobrança
+
+Como os da agenda: `isError: true` e uma frase pronta, depois do prefixo `Error executing tool <nome>:`.
+
+| Situação | Mensagem |
+|---|---|
+| Agendamento de outro cliente, cancelado ou que não existe | Agendamento não encontrado. |
+| Horário que já passou, sem cobrança | Esse horário já passou. Fale com a equipe sobre o pagamento. |
+| Serviço gratuito (preço 0) | Esse serviço não é cobrado: não há pagamento a fazer. |
+| Serviço acima do teto, ou que saiu do catálogo | Não consigo gerar a cobrança deste serviço por aqui. A equipe vai combinar o pagamento. |
+
+Qualquer outra falha vira "A agenda está indisponível no momento.", com o log só com o nome da ferramenta e o tipo do erro.
+
+### Notificação de pagamento
+
+`POST /pagamentos/notificacao` é **a única rota deste servidor pensada para receber um sistema de fora** (o provedor de pagamento) e o único caminho para uma cobrança virar paga. Ela não usa o token do atendente: é autenticada pela assinatura do corpo. Todo o resto continua exigindo o token, inclusive `/mcp`; `/health` continua aberta e a conferência do `Host` não muda.
+
+Em produção, só este caminho é publicado para a internet, atrás de HTTPS (um proxy reverso que repassa `POST /pagamentos/notificacao` e mais nada). `/mcp` e `/health` continuam só na rede interna. No `docker compose` de desenvolvimento, a porta 8001 fica presa em `127.0.0.1`.
+
+Cabeçalhos:
+
+| Cabeçalho | Valor |
+|---|---|
+| `X-Pagamento-Carimbo` | Segundos desde 1970 (UTC), só dígitos. Vale 5 minutos para trás ou para a frente |
+| `X-Pagamento-Assinatura` | `sha256=` seguido do HMAC-SHA256, em hexadecimal minúsculo, de `<carimbo>.<corpo bruto>`, com `PAGAMENTO_SEGREDO` como chave |
+
+Corpo (JSON, até 4 KB, sem nenhum campo além destes e nos tipos exatos):
+
+```json
+{"cobranca": "<id da cobrança, UUID em minúsculas>", "situacao": "paga", "valor_centavos": 5000}
+```
+
+`valor_centavos` é opcional; se vier, tem de ser igual ao da cobrança.
+
+| Resposta | Quando |
+|---|---|
+| `200 {"status": "ok"}` | Cobrança marcada como paga, ou já estava paga (a mesma notificação entregue de novo não muda nada) |
+| `401 {"detail": "Não autorizado."}` | Sem assinatura, assinatura errada, carimbo ausente, malformado ou fora dos 5 minutos. Sem detalhe de qual |
+| `400 {"detail": "Notificação recusada."}` | Corpo fora do formato, cobrança que não existe ou valor diferente. A mesma resposta nos três: ela não revela se a cobrança existe |
+| `413 {"detail": "Notificação recusada."}` | Corpo maior que 4 KB (recusado antes de ler tudo) |
+| `503 {"detail": "Tente novamente mais tarde."}` | Falha do banco. O provedor tenta de novo |
+
+A assinatura é conferida antes de olhar o corpo, em tempo constante. O log leva só o tipo da recusa e, depois da assinatura conferida, o id da cobrança.
+
+Para testar com o provedor falso, simule o pagamento (assina com o `PAGAMENTO_SEGREDO` do ambiente, não mostra o segredo e só funciona com `PAGAMENTO_PROVIDER=fake`):
+
+```bash
+docker compose exec mcp-server python -m mcp_server.simular_pagamento <id da cobrança>
+# opcional: --valor 5000 (confere o valor), --url http://outro-servidor:8001
+```
+
 ## Como o contrato evolui
 
 - Pode sem aviso: acrescentar ferramenta nova, acrescentar campo opcional na entrada, acrescentar campo na saída.
@@ -267,3 +360,6 @@ A decisão sobre este formato está em [ADR 0001](../../docs/adr/0001-contrato-m
 | `NEGOCIO_FUSO` | `America/Sao_Paulo` | Fuso dos horários do negócio (nome da base de fusos, como `America/Manaus`) |
 | `AGENDA_DIAS_ADIANTE` | `60` | Até quantos dias à frente se pode marcar (1 a 365) |
 | `AGENDA_MAXIMO_POR_CLIENTE` | `3` | Horários futuros marcados ao mesmo tempo por cliente (1 a 20) |
+| `PAGAMENTO_PROVIDER` | `fake` | Quem gera o Pix. `fake` é o único por enquanto: código de teste que ninguém paga. Outro valor impede o servidor de subir |
+| `PAGAMENTO_SEGREDO` | obrigatório com catálogo | Chave da assinatura da notificação de pagamento. Pelo menos 32 caracteres e diferente dos tokens entre os serviços. Sorteado por `python infra/gerar_tokens.py`. Sem ele o servidor não sobe com a agenda ligada. Quem tem o segredo consegue marcar cobrança como paga: fica só com o servidor MCP e o provedor |
+| `COBRANCA_MAXIMA` | `100000` | Maior valor, em centavos, que o atendente cobra sozinho (1 a 10000000) |
