@@ -20,7 +20,9 @@ TODAS = (
     "agendar",
     "cancelar_agendamento",
     "gerar_cobranca",
+    "consultar_cobrancas",
 )
+NAO_ENCONTRADO = "Agendamento não encontrado."
 
 
 class Saida(BaseModel):
@@ -50,7 +52,42 @@ class AgendaFalsa:
         self.servicos = dict(SERVICOS)
         self.horarios = ["09:00", "10:00", "14:00"]
         self.agendamentos: dict[str, dict] = {}  # id -> agendamento, com o cliente dono
+        self.cobrancas: dict[str, dict] = {}  # id -> cobrança, com o cliente dono, em ordem
         self.chamadas: list[tuple[str, dict]] = []  # tudo que chegou, na ordem
+
+    def pagar(self, cobranca: str) -> None:
+        """Atalho dos testes: a notificação do provedor de pagamento chegou."""
+        self.cobrancas[cobranca]["situacao"] = "paga"
+
+    @staticmethod
+    def _como_sai(cobranca: dict) -> dict:
+        """Como o servidor real devolve: o código Pix só enquanto pendente."""
+        saida = {chave: valor for chave, valor in cobranca.items() if chave != "cliente"}
+        if saida["situacao"] != "pendente":
+            saida["pix_copia_e_cola"] = None
+        return saida
+
+    def _gerar(self, cliente: str, agendamento: str) -> dict:
+        achado = self.agendamentos.get(agendamento)
+        if not achado or achado["cliente"] != cliente or achado["situacao"] != "marcado":
+            raise ToolError(NAO_ENCONTRADO)
+        for cobranca in self.cobrancas.values():
+            if cobranca["agendamento"] == agendamento and cobranca["situacao"] != "cancelada":
+                return cobranca  # uma por agendamento: pedir de novo devolve a mesma
+        _, _, preco = self._servico(achado["servico"])
+        if preco == 0:
+            raise ToolError("Esse serviço não é cobrado: não há pagamento a fazer.")
+        codigo = str(uuid.uuid4())
+        self.cobrancas[codigo] = {
+            "id": codigo,
+            "agendamento": agendamento,
+            "servico": achado["servico"],
+            "valor_centavos": preco,
+            "pix_copia_e_cola": f"PIX-DE-TESTE-NAO-PAGAVEL-{codigo}",
+            "situacao": "pendente",
+            "cliente": cliente,
+        }
+        return self.cobrancas[codigo]
 
     def acoes(self) -> list[tuple[str, dict]]:
         """Só as chamadas que mudam alguma coisa."""
@@ -131,20 +168,20 @@ class AgendaFalsa:
             agenda.chamadas.append(("cancelar_agendamento", argumentos))
             achado = agenda._do_cliente(cliente, agendamento)
             achado["situacao"] = "cancelado"
+            for cobranca in agenda.cobrancas.values():  # a pendente cai junto; a paga fica
+                if cobranca["agendamento"] == agendamento and cobranca["situacao"] == "pendente":
+                    cobranca["situacao"] = "cancelada"
             return {"agendamento": {k: v for k, v in achado.items() if k != "cliente"}}
 
         async def gerar_cobranca(cliente: str, agendamento: str) -> dict[str, Any]:
             argumentos = {"cliente": cliente, "agendamento": agendamento}
             agenda.chamadas.append(("gerar_cobranca", argumentos))
-            achado = agenda._do_cliente(cliente, agendamento)
-            _, _, preco = agenda._servico(achado["servico"])
-            cobranca = {
-                "id": str(uuid.uuid4()),
-                "valor_centavos": preco,
-                "pix_copia_e_cola": "00020126-pix-de-mentira",
-                "situacao": "pendente",
-            }
-            return {"cobranca": cobranca}
+            return {"cobranca": agenda._como_sai(agenda._gerar(cliente, agendamento))}
+
+        async def consultar_cobrancas(cliente: str) -> dict[str, Any]:
+            agenda.chamadas.append(("consultar_cobrancas", {"cliente": cliente}))
+            minhas = [c for c in agenda.cobrancas.values() if c["cliente"] == cliente]
+            return {"cobrancas": [agenda._como_sai(c) for c in reversed(minhas)][:20]}
 
         funcoes = {
             "consultar_servicos": consultar_servicos,
@@ -153,6 +190,7 @@ class AgendaFalsa:
             "agendar": agendar,
             "cancelar_agendamento": cancelar_agendamento,
             "gerar_cobranca": gerar_cobranca,
+            "consultar_cobrancas": consultar_cobrancas,
         }
         for nome in ferramentas:
             servidor.tool(name=nome, description=f"{nome} (agenda falsa de teste)")(funcoes[nome])

@@ -775,7 +775,7 @@ async def test_gerar_cobranca_pergunta_confirma_executa_e_registra(conversas):
     cenario = Cenario(
         conversas,
         llm,
-        ferramentas=("consultar_horarios", "consultar_agendamentos", "gerar_cobranca"),
+        ferramentas=("consultar_servicos", "consultar_agendamentos", "gerar_cobranca"),
     )
     await cenario.cliente("Oi")
     meu = cenario.agenda.marcar(cenario.conversa.id, "escova", f"{AMANHA}T09:00")
@@ -785,7 +785,7 @@ async def test_gerar_cobranca_pergunta_confirma_executa_e_registra(conversas):
     ]
 
     assert await cenario.cliente("Quero pagar minha escova") == [
-        "Posso gerar o Pix para pagar Escova de 28/11/2026 às 09:00? "
+        "Posso gerar o Pix de R$ 50,00 para pagar Escova de 28/11/2026 às 09:00? "
         "Responda SIM para confirmar ou NÃO para desistir."
     ]
     assert cenario.acoes() == []

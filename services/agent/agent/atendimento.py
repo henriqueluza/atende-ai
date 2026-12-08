@@ -30,6 +30,7 @@ from agent.acoes import (
     oferecidas,
     registro,
 )
+from agent.agenda_da_equipe import agenda_da_conversa, e_uuid
 from agent.arquivos import (
     ARQUIVO_RECEBIDO,
     Arquivo,
@@ -350,7 +351,7 @@ class Atendimento:
         log.info("Conversa %s: %s executada.", conversa.id, pendencia.ferramenta)
         # Registra antes de avisar: se o envio falhar, a equipe ainda vê o que foi feito.
         await self._registrar_acao(conversa, feita.registro)
-        await self._dizer(conversa, Autor.AGENTE, feita.texto)
+        await self._dizer(conversa, Autor.AGENTE, feita.texto, guardar=feita.para_guardar)
         return True
 
     async def _registrar_acao(self, conversa: Conversa, texto: str) -> None:
@@ -425,11 +426,20 @@ class Atendimento:
         await self._dizer(conversa, Autor.SISTEMA, aviso)
 
     async def _dizer(
-        self, conversa: Conversa, autor: Autor, texto: str, fontes: list[Fonte] | None = None
+        self,
+        conversa: Conversa,
+        autor: Autor,
+        texto: str,
+        fontes: list[Fonte] | None = None,
+        guardar: str | None = None,
     ) -> Mensagem:
-        """Envia e só então guarda: o histórico mostra apenas o que saiu de verdade."""
+        """Envia e só então guarda: o histórico mostra apenas o que saiu de verdade.
+
+        `guardar` é o que fica no histórico quando o enviado traz algo que não se guarda (o
+        código de pagamento).
+        """
         await self._canal.enviar(conversa.telefone, texto)
-        mensagem = Mensagem(autor, texto, self._agora(), fontes or [])
+        mensagem = Mensagem(autor, guardar or texto, self._agora(), fontes or [])
         await _fora(self._repositorio.registrar, conversa.id, mensagem)
         return mensagem
 
@@ -445,6 +455,17 @@ class Atendimento:
     def arquivos(self, id: str) -> list[Arquivo]:
         self._obter(id)
         return self._repositorio.arquivos(id)
+
+    async def agenda(self, id: str) -> dict:
+        """Horários e cobranças da conversa, para a equipe. O `cliente` é sempre este id.
+
+        Conversa que não existe (ou id que nem é UUID): ConversaNaoEncontrada, antes de
+        qualquer chamada ao servidor de ferramentas. Falha dele: AgendaIndisponivel.
+        """
+        if not e_uuid(id):
+            raise ConversaNaoEncontrada(id)
+        conversa = await _fora(self._obter, id)
+        return await agenda_da_conversa(self._ferramentas, conversa.id)
 
     def arquivo(self, id: str, arquivo_id: str) -> tuple[Arquivo, bytes] | None:
         """None se o arquivo não existe ou é de outra conversa."""
