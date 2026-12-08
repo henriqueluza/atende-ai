@@ -10,8 +10,18 @@ Este documento descreve o que o sistema faz com dados pessoais. Ele não substit
 | Texto das mensagens (cliente, atendente virtual, equipe) | tabela `mensagens` | Dar contexto à conversa e deixar a equipe assumir |
 | Trechos do acervo usados em cada resposta | tabela `mensagens` | A equipe confere de onde veio a resposta |
 | Identificador da mensagem no WhatsApp | tabela `mensagens` | Reconhecer entrega repetida |
+| Arquivos que o cliente envia (PDF, JPG, PNG): conteúdo, nome saneado, tipo, tamanho e data | tabela `arquivos_da_conversa` | A equipe vê o documento que o cliente mandou (receita, comprovante, exame) |
 
-O que **não** é guardado: nome do perfil, foto, áudio, imagem, localização ou qualquer outro arquivo. Mensagem que não é texto é registrada só como "(mensagem que não é texto)".
+O que **não** é guardado: nome do perfil, foto de perfil, áudio, vídeo, figurinha, localização ou arquivo de outro tipo. Mensagem que não é texto nem arquivo aceito é registrada só como "(mensagem que não é texto)".
+
+### Arquivos enviados pelo cliente
+
+- **Onde ficam:** junto da conversa, numa tabela própria, com apagamento em cascata pela conversa. **Nunca** no acervo: o que o cliente manda não vira fonte de resposta ([ADR 0012](adr/0012-acoes-pela-conversa.md), item 8).
+- **Quem vê:** só a equipe, pelas rotas `/conversas` (com o token da equipe). O download sai sempre como anexo, para nenhum navegador abrir o conteúdo sozinho.
+- **Quem não vê:** o modelo (o conteúdo nunca vai à Anthropic), o core-api e os logs. O log registra só o id do arquivo e o motivo de uma recusa, nunca o nome, a legenda, o conteúdo ou o endereço de download da Meta (o log do `httpx` fica em WARNING).
+- **O que vai para o histórico:** uma mensagem do cliente com o nome saneado e a legenda. Como qualquer mensagem, ela pode ir ao modelo nas falas anteriores (com `LLM_PROVIDER=anthropic`).
+- **Limites:** `ARQUIVO_MAXIMO_MB` (padrão 10) por arquivo e `ARQUIVOS_POR_CONVERSA` (padrão 20).
+- **Dado sensível:** um exame ou documento pessoal é dado pessoal sensível na maioria dos casos. O cliente escolhe enviar; o aviso de privacidade não fala de arquivos especificamente.
 
 ## O que o cliente fica sabendo
 
@@ -19,14 +29,14 @@ A primeira resposta de toda conversa é um aviso: quem está respondendo é um a
 
 ## Prazo de guarda
 
-`RETENCAO_DIAS` (padrão 30). De hora em hora o serviço apaga as mensagens mais antigas que o prazo e as conversas paradas há mais tempo que ele. Depois disso, um novo contato do mesmo telefone é uma conversa nova, com novo aviso.
+`RETENCAO_DIAS` (padrão 30). De hora em hora o serviço apaga as mensagens e os arquivos mais antigos que o prazo e as conversas paradas há mais tempo que ele. Depois disso, um novo contato do mesmo telefone é uma conversa nova, com novo aviso.
 
 ## Direitos do titular
 
 | Direito | Como é atendido |
 |---|---|
-| Eliminação | O cliente escreve "apagar meus dados" e a conversa inteira é apagada na hora, em qualquer situação. A equipe faz o mesmo pelo aplicativo ("Apagar conversa") ou por `DELETE /conversas/{id}` |
-| Acesso | `GET /conversas/{id}` devolve tudo que existe sobre a conversa. A entrega ao cliente é feita pela equipe |
+| Eliminação | O cliente escreve "apagar meus dados" e a conversa inteira, com os arquivos, é apagada na hora, em qualquer situação. A equipe faz o mesmo pelo aplicativo ("Apagar conversa") ou por `DELETE /conversas/{id}` |
+| Acesso | `GET /conversas/{id}` devolve tudo que existe sobre a conversa, com a lista de arquivos; cada arquivo sai por `GET /conversas/{id}/arquivos/{arquivo_id}`. A entrega ao cliente é feita pela equipe |
 | Revisão por pessoa | O cliente escreve "atendente" e a conversa passa para a equipe |
 | Informação | O aviso da primeira mensagem |
 
@@ -34,7 +44,7 @@ A primeira resposta de toda conversa é um aviso: quem está respondendo é um a
 
 | Operador | O que recebe | Quando |
 |---|---|---|
-| Meta (WhatsApp) | Telefone e todas as mensagens | Sempre: é o canal |
+| Meta (WhatsApp) | Telefone, todas as mensagens e os arquivos (a Meta já os tem: o cliente enviou por ela) | Sempre: é o canal |
 | Anthropic | A pergunta, as últimas 6 falas da conversa e os trechos do acervo. **Não** recebe o telefone | Só com `LLM_PROVIDER=anthropic` |
 | Serviço de embeddings | O texto da pergunta | Só com `EMBEDDINGS_PROVIDER=openai` |
 
@@ -51,8 +61,10 @@ Com os padrões (`fake`), nada sai da máquina além do WhatsApp.
 ## O que falta
 
 - **Sem login por pessoa nas rotas da equipe.** `/conversas` exige um token ([ADR 0011](adr/0011-autenticacao-entre-os-servicos.md)) e fica na porta 8002, presa em `127.0.0.1`. O token é um só para a equipe toda: quem lê o `.env` lê as conversas, e não há registro de quem leu ou respondeu. Precisa de login antes de qualquer uso fora de um computador só.
-- **Sem criptografia própria.** As mensagens ficam em texto no Postgres. A proteção em repouso depende do disco e do banco de quem hospeda.
+- **Sem criptografia própria.** As mensagens e os arquivos ficam em claro no Postgres. A proteção em repouso depende do disco e do banco de quem hospeda.
 - **O backup do banco não é coberto** pela limpeza nem pelo "apagar meus dados".
 - **Sem registro de quem da equipe leu ou respondeu** cada conversa.
 - **Dado sensível escrito pelo cliente** (saúde, por exemplo) é guardado como qualquer mensagem e, com o Claude ligado, enviado à Anthropic.
+- **Arquivo sem verificação de vírus.** O tipo é conferido pelos primeiros bytes e o download sai como anexo, mas um PDF pode trazer conteúdo malicioso. Quem baixa deve abrir num leitor atualizado.
+- **Sem registro de quem baixou** cada arquivo, pelo mesmo motivo do token único da equipe.
 - A base legal de cada tratamento (execução de contrato, legítimo interesse, consentimento) é decisão do controlador e não está definida aqui.
