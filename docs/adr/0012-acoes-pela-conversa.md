@@ -64,6 +64,7 @@ Cada item é uma issue e um PR pequeno. Nenhum depende de escolher provedor real
 - Fica mais difícil: a confirmação custa uma mensagem a mais em toda ação; o `LLMFalso` passa a ter regras de palavras-chave para manter; o servidor MCP ganha estado (agenda e cobranças) e credenciais de provedores, então deixa de ser só leitura.
 - O token do servidor MCP passa a valer mais: quem o tem agenda e cobra. Ele continua só com o agente, o webhook e a linha de comando (ADR 0011).
 - A agenda falsa não conhece feriado, folga nem dois profissionais: é para desenvolver e demonstrar. Regras reais de agenda ficam no provedor.
+- Com as ações ligadas, a trava contra invenção nas respostas sem trecho passa a ser a instrução ao modelo. Antes, sem trecho do acervo o modelo nem era chamado. Agora ele precisa poder responder sem trecho para perguntar o que falta ("para qual dia?"), então uma resposta sem trecho e sem resultado de ferramenta chega ao cliente. O que segura a invenção é a regra, na instrução, de responder que não encontrou quando nenhum trecho nem resultado de ferramenta sustenta a resposta (há teste garantindo que ela está lá). As ações não dependem dessa regra: continuam travadas em código. Isso será medido pelo conjunto de avaliação das ações, com as tentativas de manipulação (item 7 da ordem de entrega).
 
 **Em aberto, para o grupo decidir:**
 
