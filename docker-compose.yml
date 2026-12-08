@@ -34,6 +34,9 @@ x-ambiente-do-agente: &ambiente-do-agente
   LIMITE_POR_MINUTO: ${LIMITE_POR_MINUTO:-}
   CONFIRMACAO_MINUTOS: ${CONFIRMACAO_MINUTOS:-}
   NEGOCIO_FUSO: ${NEGOCIO_FUSO:-}
+  # Arquivos que o cliente envia (PDF, JPG e PNG), guardados junto da conversa.
+  ARQUIVO_MAXIMO_MB: ${ARQUIVO_MAXIMO_MB:-}
+  ARQUIVOS_POR_CONVERSA: ${ARQUIVOS_POR_CONVERSA:-}
 
 services:
   db:

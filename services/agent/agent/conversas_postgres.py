@@ -8,6 +8,7 @@ from datetime import datetime
 
 import psycopg
 
+from agent.arquivos import TIPOS_ACEITOS, Arquivo, Gravacao
 from agent.conversas import (
     Autor,
     Conversa,
@@ -49,6 +50,19 @@ _ESQUEMA = [
         argumentos jsonb NOT NULL,
         criada_em timestamptz NOT NULL
     )""",
+    # Arquivos enviados pelo cliente (ADR 0012, item 8). O nome não é `arquivos` porque essa
+    # tabela é do core-api (os arquivos do acervo): o que o cliente manda nunca vai para lá.
+    """CREATE TABLE IF NOT EXISTS arquivos_da_conversa (
+        id uuid PRIMARY KEY,
+        conversa_id uuid NOT NULL REFERENCES conversas (id) ON DELETE CASCADE,
+        nome text NOT NULL,
+        tipo text NOT NULL CHECK (tipo IN ('application/pdf', 'image/jpeg', 'image/png')),
+        tamanho integer NOT NULL CHECK (tamanho >= 0),
+        conteudo bytea NOT NULL,
+        criado_em timestamptz NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS arquivos_da_conversa_conversa "
+    "ON arquivos_da_conversa (conversa_id, criado_em)",
 ]
 
 # As consultas são escritas por extenso, sem montar texto de SQL em tempo de execução.
@@ -110,6 +124,22 @@ SET ferramenta = EXCLUDED.ferramenta, argumentos = EXCLUDED.argumentos,
 # Apagar e devolver num comando só: de duas entregas do mesmo "sim", só uma recebe a linha.
 _TOMAR_PENDENCIA = """
 DELETE FROM pendencias WHERE conversa_id = %s RETURNING ferramenta, argumentos, criada_em
+"""
+
+
+_GUARDAR_ARQUIVO = """
+INSERT INTO arquivos_da_conversa (id, conversa_id, nome, tipo, tamanho, conteudo, criado_em)
+VALUES (%s, %s, %s, %s, %s, %s, %s)
+"""
+
+_ARQUIVOS = """
+SELECT id::text, nome, tipo, tamanho, criado_em FROM arquivos_da_conversa
+WHERE conversa_id = %s ORDER BY criado_em, id
+"""
+
+_ARQUIVO = """
+SELECT id::text, nome, tipo, tamanho, criado_em, conteudo FROM arquivos_da_conversa
+WHERE id = %s AND conversa_id = %s
 """
 
 
@@ -195,12 +225,13 @@ class ConversasPostgres:
         if not _e_uuid(id):
             return False
         with self._conexao() as conexao:
-            # As mensagens vão junto (ON DELETE CASCADE).
+            # As mensagens e os arquivos vão junto (ON DELETE CASCADE).
             return conexao.execute("DELETE FROM conversas WHERE id = %s", (id,)).rowcount > 0
 
     def apagar_antigas(self, antes_de: datetime) -> int:
         with self._conexao() as conexao:
             conexao.execute("DELETE FROM mensagens WHERE criada_em < %s", (antes_de,))
+            conexao.execute("DELETE FROM arquivos_da_conversa WHERE criado_em < %s", (antes_de,))
             return conexao.execute(
                 "DELETE FROM conversas WHERE atualizada_em < %s", (antes_de,)
             ).rowcount
@@ -229,6 +260,47 @@ class ConversasPostgres:
             return conexao.execute(
                 "DELETE FROM pendencias WHERE criada_em < %s", (antes_de,)
             ).rowcount
+
+    def guardar_arquivo(self, id: str, arquivo: Arquivo, conteudo: bytes, maximo: int) -> Gravacao:
+        if arquivo.tipo not in TIPOS_ACEITOS:  # quem chama já conferiu; aqui é só defesa
+            raise ValueError("tipo de arquivo não aceito")
+        if not _e_uuid(id):
+            return Gravacao.SEM_CONVERSA
+        with self._conexao() as conexao:
+            # Trava a conversa até o fim da transação: dois arquivos chegando ao mesmo tempo
+            # não passam juntos do limite, e a conversa não some no meio.
+            trava = "SELECT 1 FROM conversas WHERE id = %s FOR UPDATE"
+            if conexao.execute(trava, (id,)).fetchone() is None:
+                return Gravacao.SEM_CONVERSA
+            contagem = "SELECT count(*) FROM arquivos_da_conversa WHERE conversa_id = %s"
+            if conexao.execute(contagem, (id,)).fetchone()[0] >= maximo:
+                return Gravacao.CHEIA
+            conexao.execute(
+                _GUARDAR_ARQUIVO,
+                (
+                    arquivo.id,
+                    id,
+                    arquivo.nome,
+                    arquivo.tipo,
+                    arquivo.tamanho,
+                    conteudo,
+                    arquivo.criado_em,
+                ),
+            )
+        return Gravacao.GUARDADO
+
+    def arquivos(self, id: str) -> list[Arquivo]:
+        if not _e_uuid(id):
+            return []
+        with self._conexao() as conexao:
+            return [Arquivo(*linha) for linha in conexao.execute(_ARQUIVOS, (id,)).fetchall()]
+
+    def arquivo(self, id: str, arquivo_id: str) -> tuple[Arquivo, bytes] | None:
+        if not _e_uuid(id) or not _e_uuid(arquivo_id):
+            return None
+        with self._conexao() as conexao:
+            linha = conexao.execute(_ARQUIVO, (arquivo_id, id)).fetchone()
+        return (Arquivo(*linha[:5]), bytes(linha[5])) if linha else None
 
     @contextmanager
     def _conexao(self) -> Iterator[psycopg.Connection]:

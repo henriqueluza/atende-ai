@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from agenda_falsa import SERVICOS, AgendaFalsa, servidor_com_agenda
 from agent.acoes import LIMITE_DE_CHAMADAS, NADA_FEITO, NAO_CONSEGUI
+from agent.arquivos import ARQUIVO_RECEBIDO, Midia
 from agent.atendente import (
     LEITURA_DA_ACAO,
     LEITURA_PADRAO,
@@ -933,3 +934,35 @@ async def test_consultar_servicos_e_consulta_sem_cliente_e_sem_confirmacao(conve
     [passo] = llm.voltas[1]["passos"]
     assert passo.resultado["servicos"][0]["nome"] == "Corte feminino"
     assert cenario.conversas.tomar_pendencia(cenario.conversa.id) is None
+
+
+# --- Ação pendente e arquivo do cliente (ADR 0012, itens 6 e 8) ---
+
+PDF = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+
+
+@pytest.mark.parametrize("legenda", [None, "sim"])
+async def test_arquivo_com_acao_pendente_transfere_e_descarta_a_pendencia(cenario, legenda):
+    await _pedir_corte(cenario)
+    cenario.canal.midias["m1"] = PDF
+    cenario.canal.enviadas.clear()
+
+    midia = Midia("m1", "application/pdf", "comprovante.pdf", legenda)
+    await cenario.atendimento.receber(Recebida("wamid.arquivo", TELEFONE, None, midia))
+
+    assert [texto for _, texto in cenario.canal.enviadas] == [ARQUIVO_RECEBIDO]
+    assert cenario.conversa.situacao == Situacao.AGUARDANDO_HUMANO
+    assert cenario.conversas.tomar_pendencia(cenario.conversa.id) is None
+    assert cenario.acoes() == []  # nem a legenda "sim" confirma
+
+
+async def test_sim_depois_do_arquivo_nao_executa_a_acao(cenario):
+    await _pedir_corte(cenario)
+    cenario.canal.midias["m1"] = PDF
+    midia = Midia("m1", "application/pdf", "comprovante.pdf", None)
+    await cenario.atendimento.receber(Recebida("wamid.arquivo", TELEFONE, None, midia))
+    cenario.atendimento.devolver(cenario.conversa.id)  # a equipe devolve ao virtual
+
+    await cenario.cliente("sim")
+
+    assert cenario.acoes() == []

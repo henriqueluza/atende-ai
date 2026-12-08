@@ -5,6 +5,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime
 
+from agent.arquivos import Arquivo, Gravacao
 from agent.conversas import Conversa, Mensagem, Pendencia, Resumo, Situacao
 
 
@@ -14,6 +15,7 @@ class ConversasMemoria:
         self._mensagens: dict[str, list[Mensagem]] = {}
         self._vistos: dict[str, str] = {}  # id externo da mensagem -> conversa
         self._pendencias: dict[str, Pendencia] = {}
+        self._arquivos: dict[str, list[tuple[Arquivo, bytes]]] = {}
         self._trava = threading.Lock()  # o serviço chama o repositório de mais de uma thread
 
     def abrir(self, telefone: str, agora: datetime) -> tuple[Conversa, bool]:
@@ -67,6 +69,7 @@ class ConversasMemoria:
         with self._trava:
             self._mensagens.pop(id, None)
             self._pendencias.pop(id, None)
+            self._arquivos.pop(id, None)
             self._vistos = {externo: dona for externo, dona in self._vistos.items() if dona != id}
             return self._conversas.pop(id, None) is not None
 
@@ -75,6 +78,8 @@ class ConversasMemoria:
             paradas = [c.id for c in self._conversas.values() if c.atualizada_em < antes_de]
             for id, mensagens in self._mensagens.items():
                 self._mensagens[id] = [m for m in mensagens if m.criada_em >= antes_de]
+            for id, arquivos in self._arquivos.items():
+                self._arquivos[id] = [a for a in arquivos if a[0].criado_em >= antes_de]
         for id in paradas:
             self.apagar(id)
         return len(paradas)
@@ -94,3 +99,21 @@ class ConversasMemoria:
             for id in vencidas:
                 del self._pendencias[id]
             return len(vencidas)
+
+    def guardar_arquivo(self, id: str, arquivo: Arquivo, conteudo: bytes, maximo: int) -> Gravacao:
+        with self._trava:
+            if id not in self._conversas:
+                return Gravacao.SEM_CONVERSA
+            arquivos = self._arquivos.setdefault(id, [])
+            if len(arquivos) >= maximo:
+                return Gravacao.CHEIA
+            arquivos.append((arquivo, conteudo))
+            return Gravacao.GUARDADO
+
+    def arquivos(self, id: str) -> list[Arquivo]:
+        with self._trava:
+            return [arquivo for arquivo, _ in self._arquivos.get(id, [])]
+
+    def arquivo(self, id: str, arquivo_id: str) -> tuple[Arquivo, bytes] | None:
+        with self._trava:
+            return next((a for a in self._arquivos.get(id, []) if a[0].id == arquivo_id), None)

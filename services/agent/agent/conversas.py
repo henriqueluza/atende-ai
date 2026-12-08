@@ -9,6 +9,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
+from agent.arquivos import Arquivo, Gravacao
 from agent.llm import Fonte
 
 
@@ -86,10 +87,21 @@ class Repositorio(Protocol):
     def mudar(self, id: str, situacao: Situacao, sem_resposta: int) -> None: ...
 
     def apagar(self, id: str) -> bool:
-        """Apaga a conversa e as mensagens. Devolve False se ela não existia."""
+        """Apaga a conversa, as mensagens e os arquivos. Devolve False se ela não existia."""
 
     def apagar_antigas(self, antes_de: datetime) -> int:
-        """Apaga mensagens anteriores à data e conversas paradas desde antes dela."""
+        """Apaga mensagens e arquivos anteriores à data e conversas paradas desde antes dela."""
+
+    # --- Arquivos enviados pelo cliente (ver agent/arquivos.py) ---
+
+    def guardar_arquivo(self, id: str, arquivo: Arquivo, conteudo: bytes, maximo: int) -> Gravacao:
+        """Guarda junto da conversa, se ela existe e ainda não tem `maximo` arquivos."""
+
+    def arquivos(self, id: str) -> list[Arquivo]:
+        """Os arquivos da conversa, sem o conteúdo, em ordem de chegada."""
+
+    def arquivo(self, id: str, arquivo_id: str) -> tuple[Arquivo, bytes] | None:
+        """O arquivo e o conteúdo, só se ele for desta conversa."""
 
     def guardar_pendencia(self, id: str, pendencia: Pendencia) -> None:
         """Uma por conversa: a nova substitui a anterior. Some junto com a conversa."""

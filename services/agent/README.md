@@ -60,6 +60,7 @@ ANTHROPIC_API_KEY=sua-chave
 | `atendimento.py` | O que fazer com cada mensagem: aviso de privacidade, histórico, transferência, apagar dados ([ADR 0010](../../docs/adr/0010-conversas-e-transferencia-para-humano.md)) e a confirmação das ações |
 | `acoes.py` | Ferramentas pela conversa: o registro fechado, a conferência dos argumentos, os textos fixos e o laço de ferramentas ([ADR 0012](../../docs/adr/0012-acoes-pela-conversa.md)) |
 | `conversas.py`, `conversas_memoria.py`, `conversas_postgres.py` | O que é guardado de cada conversa e onde |
+| `arquivos.py` | Arquivos enviados pelo cliente: leitura do webhook, conferência do tipo e do tamanho, download seguro da Meta e nome saneado ([ADR 0012](../../docs/adr/0012-acoes-pela-conversa.md), item 8) |
 | `config.py` | Monta o atendimento a partir do `.env` |
 
 Dois caminhos diferentes, de propósito:
@@ -79,23 +80,47 @@ python -m agent.cli conversar
 
 É o mesmo fluxo, com o canal falso: o aviso de privacidade na primeira mensagem, o histórico, "atendente" para chamar uma pessoa e "apagar meus dados". As conversas ficam só na memória do comando.
 
+Para enviar um arquivo como se fosse o cliente: `/arquivo caminho/do/arquivo.pdf legenda opcional`. O tipo declarado sai da extensão, como o WhatsApp faz, e o conteúdo passa pelas mesmas conferências.
+
 ### O que acontece com cada mensagem
 
 1. Na primeira mensagem, o cliente recebe o aviso de privacidade e depois a resposta.
 2. "apagar meus dados" apaga a conversa inteira na hora, em qualquer situação.
 3. "atendente", "humano" ou "falar com alguém" transfere para a equipe. Dois "não encontrei" seguidos também.
 4. Com a equipe, o atendente virtual fica calado e as mensagens são guardadas. A equipe responde e devolve pelo aplicativo de desktop, na tela Conversas.
-5. O que não é texto recebe um pedido para escrever. Cumprimento e agradecimento têm resposta pronta.
+5. Documento ou imagem em PDF, JPG ou PNG fica guardado junto da conversa (veja abaixo). Áudio, vídeo, figurinha e o resto recebem um pedido para escrever. Cumprimento e agradecimento têm resposta pronta.
+
+### Arquivos enviados pelo cliente
+
+O atendente virtual **não lê** o arquivo: ele não vai ao modelo, não vai ao core-api, não entra no acervo e não aparece em log (nem o nome). Fica junto da conversa para a equipe baixar.
+
+- **Aceito:** o histórico ganha uma mensagem do cliente com o nome saneado e a legenda, o cliente recebe uma confirmação fixa e a conversa vai para a equipe (`aguardando_humano`).
+- **Recusado** (tipo, conteúdo que não bate com o tipo, tamanho, quantidade, falha no download): texto fixo dizendo o que é aceito, sem transferir.
+- Com a conversa na equipe, o arquivo é guardado e o virtual continua calado. Na recusa, o cliente também não recebe nada, mas a conversa ganha uma nota de `sistema` com o nome saneado e o motivo, só para a equipe ver.
+- Vários arquivos chegando juntos geram uma confirmação e uma transferência só: a situação é lida de novo depois do download (sob uma trava do processo do webhook).
+- Se a conversa for apagada durante o download ("apagar meus dados"), o arquivo é descartado e o cliente não recebe aviso nenhum.
+- Entrega repetida do webhook não guarda duas vezes, e o limite por minuto vale para arquivo também.
+
+Como o download é feito (`arquivos.py`):
+
+1. O tipo declarado precisa ser `application/pdf`, `image/jpeg` ou `image/png`. Outro nem é baixado.
+2. `GET https://graph.facebook.com/<versão>/<id da mídia>?phone_number_id=...` com o token do WhatsApp devolve o endereço e o tamanho declarado. Acima de `ARQUIVO_MAXIMO_MB`, para aqui.
+3. O endereço só é usado se for `https`, sem usuário e senha, na porta 443 e no domínio `lookaside.fbsbx.com` (o que a documentação da Cloud API mostra). Qualquer outro, inclusive IP, é recusado sem pedido de rede, e o token nunca vai para outro domínio. Redirecionamento só é seguido se o destino passar na mesma conferência (até 3).
+4. O arquivo é lido em pedaços e cortado assim que passa do limite, mesmo que o tamanho declarado tenha mentido. Tudo tem 60 segundos no máximo. O log do `httpx` fica em WARNING, para o endereço de download (que identifica o arquivo) nunca ir para o log.
+5. O tipo é conferido pelos primeiros bytes (assinatura de PDF, JPEG ou PNG) e precisa ser o declarado.
+
+Se a Meta passar a servir arquivos por outro domínio, o download falha fechado (o cliente recebe a recusa) até o domínio entrar em `DOMINIOS_DE_DOWNLOAD`.
 
 ### Rotas da equipe (porta 8002)
 
 | Rota | O que faz |
 |---|---|
 | `GET /conversas` | Lista, com as que aguardam uma pessoa primeiro. O telefone vem mascarado |
-| `GET /conversas/{id}` | A conversa inteira, com as fontes de cada resposta do atendente virtual |
+| `GET /conversas/{id}` | A conversa inteira, com as fontes de cada resposta do atendente virtual e `arquivos`: id, nome, tipo, tamanho e data de cada arquivo do cliente (sem o conteúdo) |
+| `GET /conversas/{id}/arquivos/{arquivo_id}` | O conteúdo do arquivo, sempre como anexo (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, sem cache). `404` se o arquivo não for daquela conversa |
 | `POST /conversas/{id}/mensagens` | A equipe responde (`{"texto": "..."}`). A conversa passa a `com_humano`. `502` se o WhatsApp recusar |
 | `POST /conversas/{id}/devolver` | Devolve ao atendente virtual |
-| `DELETE /conversas/{id}` | Apaga a conversa e as mensagens |
+| `DELETE /conversas/{id}` | Apaga a conversa, as mensagens e os arquivos |
 
 Estas rotas e `/perguntas` exigem `Authorization: Bearer <AGENT_TOKEN>` ([ADR 0011](../../docs/adr/0011-autenticacao-entre-os-servicos.md)); sem ele a resposta é `401`. Só `/health` é aberto. O token é um só para a equipe e não identifica a pessoa, então a porta 8002 continua presa em `127.0.0.1` e **não deve ser exposta**.
 
@@ -137,6 +162,8 @@ Precisa de uma conta no [Meta for Developers](https://developers.facebook.com/) 
 | `LIMITE_POR_MINUTO` | `10` | Mensagens por minuto de um mesmo cliente; acima disso são ignoradas |
 | `CONFIRMACAO_MINUTOS` | `10` | Por quanto tempo uma ação pendente espera o "sim" do cliente (1 a 60) |
 | `NEGOCIO_FUSO` | `America/Sao_Paulo` | Fuso do negócio: é nele que "amanhã" e "às 14h" são lidos. O mesmo que o servidor MCP usa na agenda |
+| `ARQUIVO_MAXIMO_MB` | `10` | Tamanho máximo de cada arquivo do cliente (1 a 100) |
+| `ARQUIVOS_POR_CONVERSA` | `20` | Quantos arquivos uma conversa guarda (1 a 200); acima disso, recusa educada |
 
 Este caminho ainda não foi exercitado com uma conta real: os testes usam um servidor simulado no formato da Cloud API.
 
@@ -159,8 +186,8 @@ Quando o servidor MCP oferece as ferramentas de agenda, o atendimento do WhatsAp
 - **No máximo 4 chamadas de ferramenta por mensagem.** Passou disso, o cliente recebe "Não consegui concluir esse pedido" e conta como um "não encontrei" para a transferência.
 - **A mensagem seguinte decide**, comparada inteira e já sem acento e pontuação: "sim", "confirmo", "pode", "ok", "isso mesmo" (e parecidas) executam; "não", "cancela", "deixa" descartam e respondem que nada foi feito (numa pendência de cancelamento, "cancela" e "cancelar" não contam como "não": a mensagem segue o caminho normal); qualquer outra coisa, ou passar de `CONFIRMACAO_MINUTOS`, descarta e trata a mensagem normalmente. "Sim, mas cancele o do número X" não é confirmação.
 - **Executa uma vez só.** A pendência sai do banco num comando só (`DELETE ... RETURNING`) antes de chamar a ferramenta: entrega repetida do webhook ou dois "sim" seguidos não executam duas vezes.
-- **Pedir uma pessoa, "apagar meus dados", a equipe responder e apagar a conversa** descartam a pendência. Se a pergunta de confirmação não chega ao cliente (o WhatsApp recusa o envio), a pendência também sai. As vencidas são apagadas do banco na limpeza de hora em hora.
-- **Uma mensagem por vez em cada conversa.** O serviço trata as mensagens de um mesmo telefone uma de cada vez (trava só na memória do processo), para duas mensagens juntas não trocarem a pendência debaixo da pergunta mostrada.
+- **Pedir uma pessoa, mandar um arquivo (que passa a conversa à equipe), "apagar meus dados", a equipe responder e apagar a conversa** descartam a pendência. Se a pergunta de confirmação não chega ao cliente (o WhatsApp recusa o envio), a pendência também sai. As vencidas são apagadas do banco na limpeza de hora em hora.
+- **Uma mensagem por vez em cada conversa.** O serviço trata as mensagens de um mesmo telefone uma de cada vez, arquivos inclusive (trava só na memória do processo), para duas mensagens juntas não trocarem a pendência debaixo da pergunta mostrada.
 - **Resultado desconhecido vai para a equipe.** A ação espera no máximo 30 s pela resposta do servidor (a busca continua com o tempo de antes). Se o pedido não saiu daqui (conexão recusada), nada aconteceu: o cliente recebe a mensagem de problema técnico e o registro diz "não executada". Se saiu e a resposta se perdeu (demora, conexão caída, resposta fora do contrato), a ação pode ter acontecido: o registro diz "resultado desconhecido, conferir", o cliente é avisado de que não deu para confirmar, e a conversa vai para a equipe, sem "tente de novo" (que poderia marcar duas vezes). Uma chave de idempotência no contrato fica para depois.
 - **O texto livre do modelo não acompanha uma ação pendente.** O cliente lê só a pergunta fixa, e depois só a frase fixa de sucesso ou a frase da ferramenta quando ela recusa ("Esse horário não está mais livre."). Falha de rede vira a mensagem genérica de problema técnico. Falha interna da ferramenta (sem frase pronta) vira "Não consegui concluir esse pedido agora", sem nenhum detalhe do servidor.
 - **Toda ação executada fica na conversa** como mensagem de sistema, para a equipe ver no aplicativo: o quê, quando e o resultado. Ela não vai ao cliente nem ao modelo, e some com "apagar meus dados".
