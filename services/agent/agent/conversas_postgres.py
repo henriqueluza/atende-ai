@@ -14,6 +14,7 @@ from agent.conversas import (
     Conversa,
     ConversasIndisponiveis,
     Mensagem,
+    Pendencia,
     Resumo,
     Situacao,
 )
@@ -42,6 +43,13 @@ _ESQUEMA = [
         criada_em timestamptz NOT NULL
     )""",
     "CREATE INDEX IF NOT EXISTS mensagens_conversa ON mensagens (conversa_id, id)",
+    # A ação que espera o "sim" do cliente (ADR 0012). Uma por conversa e some junto com ela.
+    """CREATE TABLE IF NOT EXISTS pendencias (
+        conversa_id uuid PRIMARY KEY REFERENCES conversas (id) ON DELETE CASCADE,
+        ferramenta text NOT NULL,
+        argumentos jsonb NOT NULL,
+        criada_em timestamptz NOT NULL
+    )""",
     # Arquivos enviados pelo cliente (ADR 0012, item 8). O nome não é `arquivos` porque essa
     # tabela é do core-api (os arquivos do acervo): o que o cliente manda nunca vai para lá.
     """CREATE TABLE IF NOT EXISTS arquivos_da_conversa (
@@ -102,6 +110,20 @@ SELECT %(conversa)s::uuid, %(autor)s::text, %(texto)s::text, %(fontes)s::jsonb,
 WHERE EXISTS (SELECT 1 FROM conversas WHERE id = %(conversa)s::uuid)
 ON CONFLICT (id_externo) DO NOTHING
 RETURNING id
+"""
+
+_GUARDAR_PENDENCIA = """
+INSERT INTO pendencias (conversa_id, ferramenta, argumentos, criada_em)
+SELECT %(conversa)s::uuid, %(ferramenta)s::text, %(argumentos)s::jsonb, %(criada_em)s::timestamptz
+WHERE EXISTS (SELECT 1 FROM conversas WHERE id = %(conversa)s::uuid)
+ON CONFLICT (conversa_id) DO UPDATE
+SET ferramenta = EXCLUDED.ferramenta, argumentos = EXCLUDED.argumentos,
+    criada_em = EXCLUDED.criada_em
+"""
+
+# Apagar e devolver num comando só: de duas entregas do mesmo "sim", só uma recebe a linha.
+_TOMAR_PENDENCIA = """
+DELETE FROM pendencias WHERE conversa_id = %s RETURNING ferramenta, argumentos, criada_em
 """
 
 
@@ -212,6 +234,31 @@ class ConversasPostgres:
             conexao.execute("DELETE FROM arquivos_da_conversa WHERE criado_em < %s", (antes_de,))
             return conexao.execute(
                 "DELETE FROM conversas WHERE atualizada_em < %s", (antes_de,)
+            ).rowcount
+
+    def guardar_pendencia(self, id: str, pendencia: Pendencia) -> None:
+        if not _e_uuid(id):
+            return
+        parametros = {
+            "conversa": id,
+            "ferramenta": pendencia.ferramenta,
+            "argumentos": json.dumps(pendencia.argumentos),
+            "criada_em": pendencia.criada_em,
+        }
+        with self._conexao() as conexao:
+            conexao.execute(_GUARDAR_PENDENCIA, parametros)
+
+    def tomar_pendencia(self, id: str) -> Pendencia | None:
+        if not _e_uuid(id):
+            return None
+        with self._conexao() as conexao:
+            linha = conexao.execute(_TOMAR_PENDENCIA, (id,)).fetchone()
+        return Pendencia(linha[0], linha[1], linha[2]) if linha else None
+
+    def apagar_pendencias(self, antes_de: datetime) -> int:
+        with self._conexao() as conexao:
+            return conexao.execute(
+                "DELETE FROM pendencias WHERE criada_em < %s", (antes_de,)
             ).rowcount
 
     def guardar_arquivo(self, id: str, arquivo: Arquivo, conteudo: bytes, maximo: int) -> Gravacao:

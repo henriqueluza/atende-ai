@@ -92,3 +92,48 @@ def test_id_que_nao_e_uuid_e_tratado_como_conversa_inexistente(conversas):
 def test_telefone_mascarado_mostra_so_os_quatro_ultimos_digitos():
     assert mascarar("5511999991234") == "•••••••••1234"
     assert mascarar("123") == "123"
+
+
+def test_pendencia_e_uma_por_conversa_e_sai_uma_vez_so(conversas):
+    from agent.conversas import Pendencia
+
+    conversa, _ = conversas.abrir("5511999990001", AGORA)
+    primeira = Pendencia("agendar", {"servico": "corte", "inicio": "2026-11-28T14:00"}, AGORA)
+    segunda = Pendencia("cancelar_agendamento", {"agendamento": "a-1"}, _depois(1))
+
+    conversas.guardar_pendencia(conversa.id, primeira)
+    conversas.guardar_pendencia(conversa.id, segunda)  # a nova substitui a anterior
+
+    assert conversas.tomar_pendencia(conversa.id) == segunda
+    assert conversas.tomar_pendencia(conversa.id) is None
+
+
+def test_pendencia_some_com_a_conversa_e_nao_existe_sem_ela(conversas):
+    from agent.conversas import Pendencia
+
+    conversa, _ = conversas.abrir("5511999990001", AGORA)
+    pendencia = Pendencia("agendar", {"servico": "corte", "inicio": "2026-11-28T14:00"}, AGORA)
+    conversas.guardar_pendencia(conversa.id, pendencia)
+
+    conversas.apagar(conversa.id)
+    nova, _ = conversas.abrir("5511999990001", _depois(1))
+    conversas.guardar_pendencia("00000000-0000-0000-0000-000000000000", pendencia)
+
+    assert conversas.tomar_pendencia(nova.id) is None
+    assert conversas.tomar_pendencia("00000000-0000-0000-0000-000000000000") is None
+    assert conversas.tomar_pendencia("nao-e-uuid") is None
+
+
+def test_apagar_pendencias_tira_so_as_criadas_antes_da_data(conversas):
+    from agent.conversas import Pendencia
+
+    velha, _ = conversas.abrir("5511999990001", AGORA)
+    nova, _ = conversas.abrir("5511999990002", AGORA)
+    argumentos = {"servico": "corte", "inicio": "2026-11-28T14:00"}
+    conversas.guardar_pendencia(velha.id, Pendencia("agendar", argumentos, AGORA))
+    conversas.guardar_pendencia(nova.id, Pendencia("agendar", argumentos, _depois(20)))
+
+    assert conversas.apagar_pendencias(_depois(10)) == 1
+
+    assert conversas.tomar_pendencia(velha.id) is None
+    assert conversas.tomar_pendencia(nova.id) is not None
