@@ -158,19 +158,14 @@ function registrarIpc(estado) {
       try {
         return await salvarArquivoDaConversa(conversa, arquivo, {
           baixar: (pedido) => estado.backend.baixarArquivo(pedido),
-          escolherCaminho: async ({ nome, filtros }) => {
+          telefone: async (id) => (await estado.backend.detalharConversa(id))?.telefone,
+          pasta: app.getPath('downloads'),
+          escolherCaminho: async (opcoes) => {
             const janela = BrowserWindow.fromWebContents(evento.sender);
-            const opcoes = {
-              title: 'Salvar arquivo do cliente',
-              defaultPath: path.join(app.getPath('downloads'), nome),
-              filters: filtros,
-              properties: ['createDirectory', 'showOverwriteConfirmation'],
-            };
             const escolha = janela ? await dialog.showSaveDialog(janela, opcoes) : await dialog.showSaveDialog(opcoes);
             return escolha.canceled ? null : (escolha.filePath ?? null);
           },
-          // Dado pessoal do cliente: só a conta de quem salvou lê o arquivo.
-          gravar: (caminho, bytes) => writeFile(caminho, bytes, { mode: 0o600 }),
+          // A gravação (temporário 0600 e troca de lugar) é a de arquivos.mjs.
         });
       } finally {
         salvando = false;

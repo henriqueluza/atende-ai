@@ -1,9 +1,12 @@
 import { readFileSync } from 'node:fs';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 // @ts-expect-error módulo JavaScript do processo principal, sem tipos
-import { salvarArquivoDaConversa } from '../electron/arquivos.mjs';
+import { gravarArquivo, opcoesDoDialogo, salvarArquivoDaConversa, telefoneSeguro } from '../electron/arquivos.mjs';
 // @ts-expect-error módulo JavaScript do processo principal, sem tipos
 import { criarBackend, nomeSeguro, TETO_DO_ARQUIVO } from '../electron/backend.mjs';
 
@@ -198,6 +201,8 @@ describe('salvarArquivoDaConversa', () => {
           registro.baixados.push(pedido);
           return { tipo: 'application/pdf', nome: 'comprovante.pdf', bytes: PDF };
         },
+        telefone: async () => '•••••••••4821',
+        pasta: '/Users/alguem/Downloads',
         escolherCaminho: async (opcoes: unknown) => {
           registro.dialogos.push(opcoes);
           return caminho;
@@ -214,7 +219,16 @@ describe('salvarArquivoDaConversa', () => {
     const { meios: m, registro } = meios();
     expect(await salvarArquivoDaConversa(CONVERSA, ARQUIVO, m)).toEqual({ salvo: true, nome: 'comprovante.pdf' });
     expect(registro.baixados).toEqual([{ conversa: CONVERSA, arquivo: ARQUIVO }]);
-    expect(registro.dialogos).toEqual([{ nome: 'comprovante.pdf', filtros: [{ name: 'PDF', extensions: ['pdf'] }] }]);
+    expect(registro.dialogos).toEqual([
+      {
+        title: 'Salvar arquivo do cliente •••••••••4821',
+        message: 'Arquivo que o cliente •••••••••4821 mandou pelo WhatsApp.',
+        buttonLabel: 'Salvar',
+        defaultPath: '/Users/alguem/Downloads/comprovante.pdf',
+        filters: [{ name: 'PDF', extensions: ['pdf'] }],
+        properties: ['createDirectory', 'showOverwriteConfirmation'],
+      },
+    ]);
     expect(registro.gravados).toEqual([{ caminho: '/Users/alguem/Downloads/comprovante.pdf', bytes: PDF }]);
   });
 
@@ -256,6 +270,117 @@ describe('salvarArquivoDaConversa', () => {
       salvarArquivoDaConversa(CONVERSA, ARQUIVO, { ...m, baixar: (p: unknown) => backend.baixarArquivo(p) }),
     ).rejects.toMatchObject({ tipo: 'recusado', message: expect.stringContaining('não está mais no servidor') });
     expect(registro.dialogos).toEqual([]);
+  });
+});
+
+describe('opcoesDoDialogo', () => {
+  it('diz de qual conversa é o arquivo, com o telefone mascarado do servidor', () => {
+    const opcoes = opcoesDoDialogo({ nome: 'foto.png', tipo: 'image/png', telefone: '•••••••••0377', pasta: '/Users/alguem/Downloads' });
+    expect(opcoes.title).toBe('Salvar arquivo do cliente •••••••••0377');
+    expect(opcoes.message).toContain('•••••••••0377');
+    expect(opcoes.filters).toEqual([{ name: 'Imagem PNG', extensions: ['png'] }]);
+    expect(opcoesDoDialogo({ nome: 'a.jpg', tipo: 'image/jpeg', telefone: null, pasta: '/p' })).toMatchObject({
+      title: 'Salvar arquivo do cliente',
+      filters: [{ name: 'Imagem JPG', extensions: ['jpg', 'jpeg'] }],
+    });
+  });
+
+  it('o defaultPath fica na pasta sugerida, com o nome saneado de novo', () => {
+    const pasta = '/Users/alguem/Downloads';
+    for (const [nome, tipo, esperado] of [
+      ['../../.ssh/authorized_keys', 'application/pdf', 'authorized_keys.pdf'],
+      ['/etc/passwd', 'image/png', 'passwd.png'],
+      ['nota\u0000fiscal\r\n.exe', 'application/pdf', 'nota_fiscal.pdf'],
+      ['', 'image/jpeg', 'imagem.jpg'],
+    ]) {
+      const { defaultPath } = opcoesDoDialogo({ nome, tipo, telefone: '•••1', pasta });
+      expect(defaultPath).toBe(path.join(pasta, esperado));
+      expect(path.dirname(defaultPath)).toBe(pasta);
+    }
+  });
+
+  it('o telefone só leva o que um número mascarado tem', () => {
+    expect(telefoneSeguro('•••••••••4821')).toBe('•••••••••4821');
+    expect(telefoneSeguro('+55 (11) 9••••-4821')).toBe('+55 (11) 9••••-4821');
+    expect(telefoneSeguro('•••4821\u202E\n<b>x</b>')).toBe('•••4821');
+    expect(telefoneSeguro('x'.repeat(10))).toBeNull();
+    expect(telefoneSeguro(undefined)).toBeNull();
+    expect(telefoneSeguro('9'.repeat(80))).toHaveLength(32);
+  });
+});
+
+describe('gravarArquivo (disco de verdade)', () => {
+  const pastas: string[] = [];
+  afterEach(async () => {
+    for (const pasta of pastas.splice(0)) await rm(pasta, { recursive: true, force: true });
+  });
+  const pastaNova = async () => {
+    const pasta = await mkdtemp(path.join(tmpdir(), 'atende-gravar-'));
+    pastas.push(pasta);
+    return pasta;
+  };
+  const sobras = async (pasta: string) => (await readdir(pasta)).filter((nome) => nome.endsWith('.parcial'));
+  const modo = async (caminho: string) => (await stat(caminho)).mode & 0o777;
+  const naoWindows = process.platform !== 'win32';
+
+  it('cria o arquivo com o conteúdo e só para a conta de quem salvou', async () => {
+    const pasta = await pastaNova();
+    const destino = path.join(pasta, 'comprovante.pdf');
+    await gravarArquivo(destino, PDF);
+    expect(new Uint8Array(await readFile(destino))).toEqual(PDF);
+    if (naoWindows) expect(await modo(destino)).toBe(0o600);
+    expect(await sobras(pasta)).toEqual([]);
+  });
+
+  it.runIf(naoWindows)('substituir um arquivo 0644 deixa 0600 e o conteúdo novo', async () => {
+    const pasta = await pastaNova();
+    const destino = path.join(pasta, 'comprovante.pdf');
+    await writeFile(destino, 'conteúdo antigo');
+    await chmod(destino, 0o644);
+    await gravarArquivo(destino, PDF);
+    expect(await modo(destino)).toBe(0o600);
+    expect(new Uint8Array(await readFile(destino))).toEqual(PDF);
+  });
+
+  it.runIf(naoWindows)('se o escolhido é um link simbólico, o link é trocado e o alvo fica intacto', async () => {
+    const pasta = await pastaNova();
+    const alvo = path.join(pasta, 'zshrc');
+    await writeFile(alvo, 'export PATH=/usr/bin\n');
+    const link = path.join(pasta, 'comprovante.pdf');
+    await symlink(alvo, link);
+    expect(await readlink(link)).toBe(alvo);
+    await gravarArquivo(link, PDF);
+    expect(await readFile(alvo, 'utf8')).toBe('export PATH=/usr/bin\n');
+    expect((await lstat(link)).isSymbolicLink()).toBe(false);
+    expect(new Uint8Array(await readFile(link))).toEqual(PDF);
+  });
+
+  it('falha no meio não perde o original nem deixa temporário', async () => {
+    const pasta = await pastaNova();
+    // Uma pasta com conteúdo no lugar do arquivo: a troca de lugar falha depois de gravar o temporário.
+    const destino = path.join(pasta, 'comprovante.pdf');
+    await mkdir(destino);
+    await writeFile(path.join(destino, 'dentro.txt'), 'original');
+    await expect(gravarArquivo(destino, PDF)).rejects.toThrow();
+    expect(await readFile(path.join(destino, 'dentro.txt'), 'utf8')).toBe('original');
+    expect(await sobras(pasta)).toEqual([]);
+    // Pasta que não existe: falha antes de criar qualquer coisa.
+    await expect(gravarArquivo(path.join(pasta, 'nao-existe', 'a.pdf'), PDF)).rejects.toThrow();
+    expect(await sobras(pasta)).toEqual([]);
+  });
+
+  it('pelo salvar de ponta a ponta, a gravação padrão é esta', async () => {
+    const pasta = await pastaNova();
+    const destino = path.join(pasta, 'escolhido.pdf');
+    const resultado = await salvarArquivoDaConversa(CONVERSA, ARQUIVO, {
+      baixar: async () => ({ tipo: 'application/pdf', nome: 'comprovante.pdf', bytes: PDF }),
+      telefone: async () => '•••••••••4821',
+      pasta,
+      escolherCaminho: async () => destino,
+    });
+    expect(resultado).toEqual({ salvo: true, nome: 'escolhido.pdf' });
+    expect(new Uint8Array(await readFile(destino))).toEqual(PDF);
+    expect(await sobras(pasta)).toEqual([]);
   });
 });
 
