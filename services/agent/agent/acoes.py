@@ -298,7 +298,15 @@ async def executar(
 
 def registro(pendencia: Pendencia, agora: datetime, resultado: str) -> str:
     """A mensagem de sistema que a equipe vê no aplicativo: o quê, quando e o resultado."""
-    argumentos = ", ".join(f"{chave}={valor}" for chave, valor in pendencia.argumentos.items())
+    # Na ordem do registro, e não na guardada: o Postgres (jsonb) devolve as chaves reordenadas.
+    definicao = REGISTRO.get(pendencia.ferramenta)
+    ordem = list(definicao.argumentos) if definicao else []
+    chaves = ordem + sorted(chave for chave in pendencia.argumentos if chave not in ordem)
+    argumentos = ", ".join(
+        f"{chave}={_curto(pendencia.argumentos[chave])}"
+        for chave in chaves
+        if chave in pendencia.argumentos
+    )
     quando = agora.isoformat(timespec="minutes")
     return f"Ação {pendencia.ferramenta} ({argumentos}) confirmada em {quando}: {resultado}."
 
