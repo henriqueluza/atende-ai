@@ -13,6 +13,7 @@ import { Menu } from '../components/Menu';
 import { irPara, mensagemDe, useApp, useAtualizacao } from '../contexto';
 import { diaDe, horaDe, plural, quandoCurto, score, partesDoTrecho } from '../texto';
 import { ApagarConversa } from './ApagarConversa';
+import { ArquivosDaConversa } from './ArquivosDaConversa';
 
 const LIMITE_DA_MENSAGEM = 4096;
 
@@ -39,11 +40,13 @@ export function SituacaoDaConversaMarca({ situacao }: { situacao: SituacaoDaConv
 }
 
 const mesmosResumos = (a: ResumoDaConversa[], b: ResumoDaConversa[]) => JSON.stringify(a) === JSON.stringify(b);
-const mesmaConversa = (a: Conversa, b: Conversa) =>
+/** Igual o bastante para não redesenhar: a atualização de 5 em 5 segundos só troca o que mudou. */
+export const mesmaConversa = (a: Conversa, b: Conversa) =>
   a.situacao === b.situacao &&
   a.atualizadaEm === b.atualizadaEm &&
   a.mensagens.length === b.mensagens.length &&
-  JSON.stringify(a.mensagens.at(-1)) === JSON.stringify(b.mensagens.at(-1));
+  JSON.stringify(a.mensagens.at(-1)) === JSON.stringify(b.mensagens.at(-1)) &&
+  JSON.stringify(a.arquivos) === JSON.stringify(b.arquivos);
 
 export function Conversas({ id }: { id?: string }) {
   const { servidor, informarAguardando } = useApp();
@@ -275,6 +278,11 @@ function Atendimento({
       </div>
 
       {detalhe.erro && <AvisoDeConexao ultimaVez={detalhe.ultimaVez} />}
+      <ArquivosDaConversa
+        conversa={id}
+        arquivos={conversa.arquivos}
+        salvar={(arquivo) => servidor.salvarArquivo(id, arquivo)}
+      />
       <Fio id={id} mensagens={conversa.mensagens} irAoFim={irAoFim} />
       <Responder
         key={id}
