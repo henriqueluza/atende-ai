@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from agent.agenda_da_equipe import AgendaIndisponivel
 from agent.arquivos import TIPOS_ACEITOS, Arquivo, nome_seguro
 from agent.atendente import SCORE_MINIMO, Buscar, ErroDeBusca
 from agent.atendimento import Atendimento, ConversaNaoEncontrada
@@ -86,6 +87,30 @@ class ConversaInteira(BaseModel):
     atualizada_em: datetime
     mensagens: list[MensagemDaConversa]
     arquivos: list[ArquivoDaConversa] = []
+
+
+class AgendamentoDaConversa(BaseModel):
+    id: str
+    servico: str
+    inicio: str  # AAAA-MM-DDTHH:MM, no fuso do negócio, como o servidor MCP devolve
+    fim: str
+    situacao: str  # marcado ou cancelado
+
+
+class CobrancaDaConversa(BaseModel):
+    """Sem o código de pagamento: a equipe vê o valor e a situação."""
+
+    id: str
+    agendamento: str
+    servico: str
+    valor_centavos: int
+    situacao: str  # pendente, paga ou cancelada
+
+
+class AgendaDaConversa(BaseModel):
+    disponivel: bool  # False: o servidor de ferramentas não oferece agenda
+    agendamentos: list[AgendamentoDaConversa]
+    cobrancas: list[CobrancaDaConversa]
 
 
 class RespostaDaEquipe(BaseModel):
@@ -167,6 +192,14 @@ def criar_app(
             mensagens=[_mensagem(mensagem) for mensagem in mensagens],
             arquivos=[_arquivo(arquivo) for arquivo in arquivos],
         )
+
+    @app.get("/conversas/{id}/agenda")
+    async def ver_agenda(id: str) -> AgendaDaConversa:
+        """Os horários e as cobranças do cliente desta conversa, sem o código de pagamento."""
+        try:
+            return AgendaDaConversa(**await atendimento.agenda(id))
+        except AgendaIndisponivel:
+            raise HTTPException(503, "Agenda indisponível no momento.") from None
 
     @app.get("/conversas/{id}/arquivos/{arquivo_id}")
     def baixar_arquivo(id: str, arquivo_id: str) -> Response:
