@@ -104,7 +104,8 @@ async def conversar(ler=input, escrever=print) -> None:
     """Simula no terminal uma conversa do WhatsApp: mesmo fluxo, sem enviar nada a ninguém.
 
     Vale o aviso de privacidade, o histórico, "atendente" e "apagar meus dados". As conversas
-    ficam só na memória deste comando.
+    ficam só na memória deste comando. "/arquivo caminho [legenda]" envia um arquivo da sua
+    máquina como se fosse o cliente (PDF, JPG ou PNG), pelo mesmo caminho do WhatsApp.
     """
     # Importados aqui porque estes módulos dependem deste (ErroDeUso, escolher_llm).
     from agent.atendimento import Atendimento
@@ -114,9 +115,8 @@ async def conversar(ler=input, escrever=print) -> None:
 
     canal = CanalFalso()
     buscar = buscar_no_mcp()
-    atendimento = Atendimento(
-        ConversasMemoria(), canal, buscar, escolher_llm(), ler_regras(os.environ)
-    )
+    regras = ler_regras(os.environ)
+    atendimento = Atendimento(ConversasMemoria(), canal, buscar, escolher_llm(), regras)
     escrever("Escreva como se fosse um cliente no WhatsApp. Linha vazia ou Ctrl+D encerra.")
     numero = 0
     while True:
@@ -127,11 +127,40 @@ async def conversar(ler=input, escrever=print) -> None:
         if not texto.strip():
             break
         numero += 1
-        await atendimento.receber(Recebida(f"terminal-{numero}", "5500000000000", texto))
+        midia = None
+        if texto.startswith("/arquivo "):
+            midia = _midia_do_terminal(texto, f"{numero}", canal, regras.arquivo_maximo_mb)
+            if midia is None:
+                escrever("(não encontrei esse arquivo)")
+                continue
+        recebida = Recebida(f"terminal-{numero}", "5500000000000", None if midia else texto, midia)
+        await atendimento.receber(recebida)
         if not canal.enviadas:
             escrever("(sem resposta: a conversa está com a equipe)")
         while canal.enviadas:
             escrever(f"atendente> {_sem_controle(canal.enviadas.popleft()[1])}")
+
+
+_TIPOS_PELA_EXTENSAO = {
+    ".pdf": "application/pdf",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+}
+
+
+def _midia_do_terminal(linha: str, id: str, canal, maximo_mb: int):
+    """Põe o arquivo no canal falso, como se a Meta o guardasse, e devolve a mídia recebida."""
+    from agent.arquivos import MB, Midia
+
+    caminho, _, legenda = linha.removeprefix("/arquivo ").strip().partition(" ")
+    arquivo = Path(caminho).expanduser()
+    if not arquivo.is_file():
+        return None
+    with arquivo.open("rb") as entrada:
+        canal.midias[id] = entrada.read(maximo_mb * MB + 1)  # um byte a mais: o corte aparece
+    tipo = _TIPOS_PELA_EXTENSAO.get(arquivo.suffix.lower(), "application/octet-stream")
+    return Midia(id, tipo, arquivo.name, legenda.strip() or None)
 
 
 def _pedir(core_api: httpx.Client, metodo: str, caminho: str, esperado: int, o_que: str, **kw):

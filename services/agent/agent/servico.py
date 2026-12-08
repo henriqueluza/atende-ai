@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from agent.arquivos import TIPOS_ACEITOS, Arquivo, nome_seguro
 from agent.atendente import SCORE_MINIMO, Buscar, ErroDeBusca
 from agent.atendimento import Atendimento, ConversaNaoEncontrada
 from agent.autenticacao import Autenticacao, token_da_equipe
@@ -67,6 +68,16 @@ class ListaDeConversas(BaseModel):
     conversas: list[ResumoDaConversa]
 
 
+class ArquivoDaConversa(BaseModel):
+    """Um arquivo enviado pelo cliente. O conteúdo sai só pela rota de download."""
+
+    id: str
+    nome: str
+    tipo: str
+    tamanho: int  # em bytes
+    criado_em: datetime
+
+
 class ConversaInteira(BaseModel):
     id: str
     telefone: str
@@ -74,6 +85,7 @@ class ConversaInteira(BaseModel):
     criada_em: datetime
     atualizada_em: datetime
     mensagens: list[MensagemDaConversa]
+    arquivos: list[ArquivoDaConversa] = []
 
 
 class RespostaDaEquipe(BaseModel):
@@ -145,6 +157,7 @@ def criar_app(
     @app.get("/conversas/{id}")
     def ver_conversa(id: str) -> ConversaInteira:
         conversa, mensagens = atendimento.ver(id)
+        arquivos = atendimento.arquivos(id)
         return ConversaInteira(
             id=conversa.id,
             telefone=mascarar(conversa.telefone),
@@ -152,6 +165,28 @@ def criar_app(
             criada_em=conversa.criada_em,
             atualizada_em=conversa.atualizada_em,
             mensagens=[_mensagem(mensagem) for mensagem in mensagens],
+            arquivos=[_arquivo(arquivo) for arquivo in arquivos],
+        )
+
+    @app.get("/conversas/{id}/arquivos/{arquivo_id}")
+    def baixar_arquivo(id: str, arquivo_id: str) -> Response:
+        """O arquivo que o cliente enviou, sempre como anexo para salvar, nunca para abrir aqui."""
+        encontrado = atendimento.arquivo(id, arquivo_id)
+        if encontrado is None or encontrado[0].tipo not in TIPOS_ACEITOS:
+            raise HTTPException(404, "Arquivo não encontrado.")
+        arquivo, conteudo = encontrado
+        # O tipo sai da lista de aceitos e o nome é saneado de novo: nenhum navegador deve
+        # interpretar o conteúdo, e nada do nome escapa do cabeçalho.
+        nome = nome_seguro(arquivo.nome, arquivo.tipo)
+        return Response(
+            content=conteudo,
+            media_type=arquivo.tipo,
+            headers={
+                "Content-Disposition": f'attachment; filename="{nome}"',
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "Cache-Control": "no-store",
+            },
         )
 
     @app.post("/conversas/{id}/mensagens", status_code=201)
@@ -186,6 +221,16 @@ def _mensagem(mensagem: Mensagem) -> MensagemDaConversa:
             FonteUsada(trecho=f.trecho, documento=f.documento, score=f.score)
             for f in mensagem.fontes
         ],
+    )
+
+
+def _arquivo(arquivo: Arquivo) -> ArquivoDaConversa:
+    return ArquivoDaConversa(
+        id=arquivo.id,
+        nome=arquivo.nome,
+        tipo=arquivo.tipo,
+        tamanho=arquivo.tamanho,
+        criado_em=arquivo.criado_em,
     )
 
 
