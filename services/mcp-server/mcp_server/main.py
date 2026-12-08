@@ -7,6 +7,7 @@ import logging
 import os
 from collections.abc import Mapping
 from typing import Annotated
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from mcp.server.mcpserver import MCPServer
@@ -17,7 +18,11 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from mcp_server import ferramentas_agenda
+from mcp_server.agenda import DIAS_ADIANTE, MAXIMO_POR_CLIENTE, Agenda, Limites
+from mcp_server.agenda_postgres import AgendaPostgres
 from mcp_server.autenticacao import Autenticacao, token_do_ambiente
+from mcp_server.catalogo import ler_catalogo
 
 log = logging.getLogger("mcp_server")
 
@@ -36,11 +41,18 @@ class RespostaBusca(BaseModel):
     resultados: list[Resultado]
 
 
-def criar_servidor(core_api: httpx.AsyncClient) -> MCPServer:
-    """`core_api` é um cliente HTTP já apontado para o núcleo (nos testes, um simulado)."""
+def criar_servidor(core_api: httpx.AsyncClient, agenda: Agenda | None = None) -> MCPServer:
+    """`core_api` é um cliente HTTP já apontado para o núcleo (nos testes, um simulado).
+
+    Sem `agenda` (sem catálogo de serviços), o servidor só tem `buscar_conhecimento`.
+    """
     servidor = MCPServer(
         "atende-ai",
-        instructions="Ferramentas do acervo de conhecimento do negócio (somente conteúdo público).",
+        instructions=(
+            "Ferramentas do negócio: busca no acervo (somente conteúdo público) e, quando há "
+            "catálogo de serviços, consulta e marcação de horários na agenda. As ferramentas que "
+            "marcam ou cancelam mudam a agenda; o cliente é sempre identificado pelo atendente."
+        ),
     )
 
     @servidor.tool(
@@ -64,6 +76,9 @@ def criar_servidor(core_api: httpx.AsyncClient) -> MCPServer:
             status = getattr(getattr(erro, "response", None), "status_code", None)
             log.error("Falha ao consultar o core-api: %s (status %s)", type(erro).__name__, status)
             raise ToolError("O acervo está indisponível no momento.") from None
+
+    if agenda is not None:
+        ferramentas_agenda.registrar(servidor, agenda)
 
     @servidor.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> JSONResponse:
@@ -99,10 +114,73 @@ def token_do_atendente(ambiente: Mapping[str, str] | None = None) -> str:
     return token
 
 
-def criar_app(core_api: httpx.AsyncClient | None = None, token: str | None = None) -> Starlette:
-    """Sem argumentos, lê a configuração do ambiente. Os testes passam um núcleo simulado."""
+def agenda_do_ambiente(ambiente: Mapping[str, str] | None = None) -> Agenda | None:
+    """A agenda montada pelo ambiente, ou None sem SERVICOS_ARQUIVO (sem catálogo, sem ação).
+
+    Configuração inválida impede o servidor de subir. Não há queda silenciosa para a memória:
+    com catálogo e sem banco, o servidor não sobe.
+    """
+    ambiente = os.environ if ambiente is None else ambiente
+    arquivo = ambiente.get("SERVICOS_ARQUIVO")
+    if not arquivo:
+        log.info("SERVICOS_ARQUIVO não definida: sem agenda, só buscar_conhecimento.")
+        return None
+    catalogo = ler_catalogo(arquivo)
+    provedor = ambiente.get("AGENDA_PROVIDER") or "fake"
+    if provedor != "fake":
+        raise RuntimeError(f"AGENDA_PROVIDER desconhecido: {provedor[:30]!r}. Use 'fake'.")
+    nome_do_fuso = ambiente.get("NEGOCIO_FUSO") or "America/Sao_Paulo"
+    try:
+        fuso = ZoneInfo(nome_do_fuso)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise RuntimeError(
+            f"NEGOCIO_FUSO desconhecido: {nome_do_fuso[:40]!r}. Use um nome como America/Sao_Paulo."
+        ) from None
+    limites = Limites(
+        dias_adiante=_inteiro(ambiente, "AGENDA_DIAS_ADIANTE", DIAS_ADIANTE, 1, 365),
+        maximo_por_cliente=_inteiro(
+            ambiente, "AGENDA_MAXIMO_POR_CLIENTE", MAXIMO_POR_CLIENTE, 1, 20
+        ),
+    )
+    url = ambiente.get("DATABASE_URL")
+    if not url:
+        raise RuntimeError(
+            "SERVICOS_ARQUIVO definida sem DATABASE_URL: a agenda precisa do banco. Defina "
+            "DATABASE_URL, ou tire SERVICOS_ARQUIVO para subir só com a busca."
+        )
+    banco = AgendaPostgres(url)
+    banco.preparar()
+    log.info(
+        "Agenda ligada: %d serviços, provedor %s, fuso %s.",
+        len(catalogo.servicos),
+        provedor,
+        nome_do_fuso,
+    )
+    return Agenda(catalogo, banco, fuso, limites)
+
+
+def _inteiro(ambiente: Mapping[str, str], nome: str, padrao: int, minimo: int, maximo: int) -> int:
+    try:
+        valor = int(ambiente.get(nome) or padrao)
+    except ValueError:
+        valor = minimo - 1
+    if not minimo <= valor <= maximo:
+        raise RuntimeError(f"{nome} precisa ser um número inteiro entre {minimo} e {maximo}.")
+    return valor
+
+
+def criar_app(
+    core_api: httpx.AsyncClient | None = None,
+    token: str | None = None,
+    agenda: Agenda | None = None,
+) -> Starlette:
+    """Sem argumentos, lê a configuração do ambiente. Os testes passam um núcleo simulado.
+
+    Sem `agenda`, ela vem do ambiente (e não existe se SERVICOS_ARQUIVO não estiver definida).
+    """
     token = token or token_do_atendente()
     core_api = core_api or cliente_do_core_api()
+    agenda = agenda or agenda_do_ambiente()
     # Só atende quem chama por um destes nomes (proteção contra DNS rebinding). "mcp-server" é
     # o nome deste serviço dentro do docker compose: é por ele que o serviço do agente chega.
     hosts = (os.environ.get("MCP_SERVER_HOSTS") or "localhost,127.0.0.1,mcp-server").split(",")
@@ -112,7 +190,7 @@ def criar_app(core_api: httpx.AsyncClient | None = None, token: str | None = Non
         allowed_origins=[f"http://{host}:*" for host in hosts],
     )
     # Sem estado entre chamadas e resposta em JSON: é o modo mais simples de operar e testar.
-    app = criar_servidor(core_api).streamable_http_app(
+    app = criar_servidor(core_api, agenda).streamable_http_app(
         stateless_http=True, json_response=True, transport_security=seguranca
     )
     # Todo pedido passa pela autenticação antes de chegar ao MCP (menos /health).
