@@ -54,6 +54,26 @@ services:
       timeout: 3s
       retries: 10
 
+  # Preparo do banco, a cada subida: cria (ou acerta) o papel mcp_agenda e o esquema agenda,
+  # o único pedaço do banco que o servidor MCP alcança (ADR 0012). Roda uma vez e termina.
+  # A senha do papel chega por variável de ambiente, nunca pela linha de comando.
+  db-preparo:
+    image: pgvector/pgvector:pg17
+    restart: "no"
+    user: postgres
+    command: ["psql", "-X", "-q", "-f", "/preparo/preparar.psql"]
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+      MCP_AGENDA_DB_PASSWORD: ${MCP_AGENDA_DB_PASSWORD:?rode python infra/gerar_tokens.py}
+    volumes:
+      - ./infra/banco:/preparo:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
   core-api:
     <<: *servico-python
     command: uvicorn core_api.main:criar_app --factory --host 0.0.0.0 --port 8000
@@ -94,9 +114,26 @@ services:
       CORE_API_TOKEN_BUSCA: ${CORE_API_TOKEN_BUSCA:?rode python infra/gerar_tokens.py}
       # O token que este servidor exige de quem o chama (o atendente).
       MCP_SERVER_TOKEN: ${MCP_SERVER_TOKEN:?rode python infra/gerar_tokens.py}
+      # Agenda (ADR 0012): o catálogo montado abaixo e os horários no mesmo banco, no esquema
+      # agenda. Com catálogo e sem banco, o servidor não sobe.
+      SERVICOS_ARQUIVO: /app/catalogo/servicos.toml
+      AGENDA_PROVIDER: ${AGENDA_PROVIDER:-fake}
+      AGENDA_DIAS_ADIANTE: ${AGENDA_DIAS_ADIANTE:-}
+      AGENDA_MAXIMO_POR_CLIENTE: ${AGENDA_MAXIMO_POR_CLIENTE:-}
+      NEGOCIO_FUSO: ${NEGOCIO_FUSO:-}
+      # Só a credencial do papel mcp_agenda, que não lê o acervo nem as conversas. A do
+      # superusuário do banco não entra neste serviço.
+      DATABASE_URL: postgresql://db:5432/${POSTGRES_DB}
+      PGUSER: mcp_agenda
+      PGPASSWORD: ${MCP_AGENDA_DB_PASSWORD:?rode python infra/gerar_tokens.py}
+    volumes:
+      # O catálogo de serviços que a equipe edita, só para leitura dentro do contêiner.
+      - ${SERVICOS_ARQUIVO:-./exemplos/servicos.toml}:/app/catalogo/servicos.toml:ro
     ports:
       - "127.0.0.1:${MCP_SERVER_PORT:-8001}:8001"
     depends_on:
+      db-preparo:
+        condition: service_completed_successfully
       core-api:
         condition: service_healthy
     healthcheck:

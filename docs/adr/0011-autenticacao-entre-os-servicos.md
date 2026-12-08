@@ -37,7 +37,7 @@ Regras:
 - O token nunca é escrito em log, mensagem de erro ou na tela do aplicativo.
 - Fora da própria máquina o token só viaja por HTTPS: o aplicativo e a linha de comando recusam endereço remoto sem `https://`.
 
-O servidor MCP segue o mesmo molde, com um token só: `MCP_SERVER_TOKEN`, de quem o chama (serviço do agente, webhook do WhatsApp e linha de comando). Ele tem que ser diferente do token que o servidor usa no núcleo.
+O servidor MCP segue o mesmo molde, com um token só: `MCP_SERVER_TOKEN`, de quem o chama (serviço do agente, webhook do WhatsApp e linha de comando). Ele tem que ser diferente do token que o servidor usa no núcleo. Quando passa a guardar a agenda, o servidor MCP entra no banco só com um papel restrito ao esquema dela, nunca com a credencial do dono ([ADR 0012](0012-acoes-pela-conversa.md), item 10).
 
 O serviço do agente fecha o desenho com o `AGENT_TOKEN`, exigido nas rotas da equipe (`/perguntas` e `/conversas`). Quem o tem é o aplicativo de desktop. O contêiner do webhook do WhatsApp, que roda o mesmo código e é o único feito para receber a internet, não recebe este token, e o serviço recusa subir se ele for igual ao `MCP_SERVER_TOKEN` (que o webhook tem). No aplicativo, o token é escolhido pelo serviço chamado e não pelo endereço: dois serviços configurados no mesmo endereço não recebem o token um do outro.
 
