@@ -18,11 +18,12 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from mcp_server import ferramentas_agenda
+from mcp_server import ferramentas_agenda, ferramentas_cobranca
 from mcp_server.agenda import DIAS_ADIANTE, MAXIMO_POR_CLIENTE, Agenda, Limites
 from mcp_server.agenda_postgres import AgendaPostgres
-from mcp_server.autenticacao import Autenticacao, token_do_ambiente
+from mcp_server.autenticacao import SEM_AUTENTICACAO, Autenticacao, token_do_ambiente
 from mcp_server.catalogo import ler_catalogo
+from mcp_server.cobranca import COBRANCA_MAXIMA, ROTA_DA_NOTIFICACAO, Cobrancas, PagamentoFalso
 
 log = logging.getLogger("mcp_server")
 
@@ -41,17 +42,23 @@ class RespostaBusca(BaseModel):
     resultados: list[Resultado]
 
 
-def criar_servidor(core_api: httpx.AsyncClient, agenda: Agenda | None = None) -> MCPServer:
+def criar_servidor(
+    core_api: httpx.AsyncClient,
+    agenda: Agenda | None = None,
+    cobrancas: Cobrancas | None = None,
+) -> MCPServer:
     """`core_api` é um cliente HTTP já apontado para o núcleo (nos testes, um simulado).
 
-    Sem `agenda` (sem catálogo de serviços), o servidor só tem `buscar_conhecimento`.
+    Sem `agenda` (sem catálogo de serviços), o servidor só tem `buscar_conhecimento`. Com
+    `cobrancas`, ganha as ferramentas de cobrança e a rota da notificação de pagamento.
     """
     servidor = MCPServer(
         "atende-ai",
         instructions=(
             "Ferramentas do negócio: busca no acervo (somente conteúdo público) e, quando há "
-            "catálogo de serviços, consulta e marcação de horários na agenda. As ferramentas que "
-            "marcam ou cancelam mudam a agenda; o cliente é sempre identificado pelo atendente."
+            "catálogo de serviços, consulta e marcação de horários na agenda e cobrança Pix dos "
+            "agendamentos. As ferramentas que marcam, cancelam ou cobram mudam alguma coisa; o "
+            "cliente é sempre identificado pelo atendente. Nenhuma ferramenta marca pagamento."
         ),
     )
 
@@ -79,6 +86,11 @@ def criar_servidor(core_api: httpx.AsyncClient, agenda: Agenda | None = None) ->
 
     if agenda is not None:
         ferramentas_agenda.registrar(servidor, agenda)
+    if cobrancas is not None:
+        ferramentas_cobranca.registrar(servidor, cobrancas)
+        # A única rota pensada para receber um sistema de fora (o provedor de pagamento). Fica
+        # sem o token do atendente e é autenticada pela assinatura do corpo.
+        servidor.custom_route(ROTA_DA_NOTIFICACAO, methods=["POST"])(cobrancas.notificacao)
 
     @servidor.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> JSONResponse:
@@ -159,6 +171,38 @@ def agenda_do_ambiente(ambiente: Mapping[str, str] | None = None) -> Agenda | No
     return Agenda(catalogo, banco, fuso, limites)
 
 
+# Os outros segredos que este servidor pode ter no ambiente. O da notificação tem de ser outro.
+_OUTROS_TOKENS = ("MCP_SERVER_TOKEN", "CORE_API_TOKEN_BUSCA", "CORE_API_TOKEN_ADMIN", "AGENT_TOKEN")
+
+
+def cobrancas_do_ambiente(agenda: Agenda, ambiente: Mapping[str, str] | None = None) -> Cobrancas:
+    """As cobranças montadas pelo ambiente. Valem sempre que a agenda está ligada.
+
+    Sem PAGAMENTO_SEGREDO válido o servidor não sobe: a rota da notificação nunca fica aberta
+    sem assinatura.
+    """
+    ambiente = os.environ if ambiente is None else ambiente
+    provedor = ambiente.get("PAGAMENTO_PROVIDER") or "fake"
+    if provedor != "fake":
+        raise RuntimeError(f"PAGAMENTO_PROVIDER desconhecido: {provedor[:30]!r}. Use 'fake'.")
+    segredo = token_do_ambiente("PAGAMENTO_SEGREDO", ambiente)
+    if any(segredo == ambiente.get(outro) for outro in _OUTROS_TOKENS):
+        raise RuntimeError(
+            "PAGAMENTO_SEGREDO precisa ser diferente dos tokens entre os serviços. Gere com: "
+            "python infra/gerar_tokens.py"
+        )
+    maxima = _inteiro(ambiente, "COBRANCA_MAXIMA", COBRANCA_MAXIMA, 1, 10_000_000)
+    acima = [s.nome for s in agenda.catalogo.servicos if s.preco_centavos > maxima]
+    if acima:
+        log.warning(
+            "%d serviço(s) do catálogo custam mais que COBRANCA_MAXIMA e não serão cobrados "
+            "pelo atendente: %s",
+            len(acima),
+            ", ".join(acima),
+        )
+    return Cobrancas(agenda, agenda.provedor, PagamentoFalso(), segredo, maxima)
+
+
 def _inteiro(ambiente: Mapping[str, str], nome: str, padrao: int, minimo: int, maximo: int) -> int:
     try:
         valor = int(ambiente.get(nome) or padrao)
@@ -173,14 +217,19 @@ def criar_app(
     core_api: httpx.AsyncClient | None = None,
     token: str | None = None,
     agenda: Agenda | None = None,
+    cobrancas: Cobrancas | None = None,
 ) -> Starlette:
     """Sem argumentos, lê a configuração do ambiente. Os testes passam um núcleo simulado.
 
-    Sem `agenda`, ela vem do ambiente (e não existe se SERVICOS_ARQUIVO não estiver definida).
+    Sem `agenda`, ela e as cobranças vêm do ambiente (e não existem se SERVICOS_ARQUIVO não
+    estiver definida). Com `agenda`, as cobranças são só as de `cobrancas` (nenhuma, se None).
     """
     token = token or token_do_atendente()
     core_api = core_api or cliente_do_core_api()
-    agenda = agenda or agenda_do_ambiente()
+    if agenda is None:
+        agenda = agenda_do_ambiente()
+        if agenda is not None:
+            cobrancas = cobrancas or cobrancas_do_ambiente(agenda)
     # Só atende quem chama por um destes nomes (proteção contra DNS rebinding). "mcp-server" é
     # o nome deste serviço dentro do docker compose: é por ele que o serviço do agente chega.
     hosts = (os.environ.get("MCP_SERVER_HOSTS") or "localhost,127.0.0.1,mcp-server").split(",")
@@ -190,9 +239,11 @@ def criar_app(
         allowed_origins=[f"http://{host}:*" for host in hosts],
     )
     # Sem estado entre chamadas e resposta em JSON: é o modo mais simples de operar e testar.
-    app = criar_servidor(core_api, agenda).streamable_http_app(
+    app = criar_servidor(core_api, agenda, cobrancas).streamable_http_app(
         stateless_http=True, json_response=True, transport_security=seguranca
     )
-    # Todo pedido passa pela autenticação antes de chegar ao MCP (menos /health).
-    app.add_middleware(Autenticacao, token=token)
+    # Todo pedido passa pela autenticação antes de chegar ao MCP. Sem token, só /health e, com
+    # as cobranças, a notificação de pagamento (que tem a assinatura no lugar do token).
+    abertas = SEM_AUTENTICACAO | ({ROTA_DA_NOTIFICACAO} if cobrancas else set())
+    app.add_middleware(Autenticacao, token=token, abertas=frozenset(abertas))
     return app
