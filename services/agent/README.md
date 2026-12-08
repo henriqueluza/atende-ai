@@ -57,7 +57,8 @@ ANTHROPIC_API_KEY=sua-chave
 | `servico.py` | O serviço do agente (porta 8002): `POST /perguntas`, as rotas `/conversas` da equipe e `GET /health` |
 | `whatsapp.py` | O webhook do WhatsApp (porta 8003): `GET` e `POST /webhook` e `GET /health` ([ADR 0009](../../docs/adr/0009-canal-whatsapp.md)) |
 | `canal.py` | Interface `Canal`, o `CanalFalso`, o `CanalWhatsApp` e a leitura do que a Meta envia |
-| `atendimento.py` | O que fazer com cada mensagem: aviso de privacidade, histórico, transferência, apagar dados ([ADR 0010](../../docs/adr/0010-conversas-e-transferencia-para-humano.md)) |
+| `atendimento.py` | O que fazer com cada mensagem: aviso de privacidade, histórico, transferência, apagar dados ([ADR 0010](../../docs/adr/0010-conversas-e-transferencia-para-humano.md)) e a confirmação das ações |
+| `acoes.py` | Ferramentas pela conversa: o registro fechado, a conferência dos argumentos, os textos fixos e o laço de ferramentas ([ADR 0012](../../docs/adr/0012-acoes-pela-conversa.md)) |
 | `conversas.py`, `conversas_memoria.py`, `conversas_postgres.py` | O que é guardado de cada conversa e onde |
 | `config.py` | Monta o atendimento a partir do `.env` |
 
@@ -134,7 +135,45 @@ Precisa de uma conta no [Meta for Developers](https://developers.facebook.com/) 
 | `RETENCAO_DIAS` | `30` | Dias de guarda das conversas ([LGPD](../../docs/lgpd.md)) |
 | `TRANSFERIR_APOS` | `2` | "Não encontrei" seguidos até transferir para a equipe |
 | `LIMITE_POR_MINUTO` | `10` | Mensagens por minuto de um mesmo cliente; acima disso são ignoradas |
+| `CONFIRMACAO_MINUTOS` | `10` | Por quanto tempo uma ação pendente espera o "sim" do cliente (1 a 60) |
+| `NEGOCIO_FUSO` | `America/Sao_Paulo` | Fuso do negócio: é nele que "amanhã" e "às 14h" são lidos. O mesmo que o servidor MCP usa na agenda |
 
 Este caminho ainda não foi exercitado com uma conta real: os testes usam um servidor simulado no formato da Cloud API.
 
-Testes: `pytest services/agent` (servidor MCP simulado, sem rede).
+## Ações pela conversa (agenda)
+
+Quando o servidor MCP oferece as ferramentas de agenda, o atendimento do WhatsApp passa a consultar horários, agendar e cancelar ([ADR 0012](../../docs/adr/0012-acoes-pela-conversa.md)). O `ask`, o `conversar` e o `/perguntas` continuam só com busca e redação, sem ações.
+
+**O modelo propõe, o código confirma.**
+
+| Ferramenta | Tipo | O que o agente faz |
+|---|---|---|
+| `consultar_horarios`, `consultar_agendamentos` | consulta | Roda direto. O resultado volta ao modelo como dado |
+| `agendar`, `cancelar_agendamento`, `gerar_cobranca` | ação | Não roda. Vira uma pendência e o cliente recebe uma pergunta fixa ("Confirma corte em 28/11/2026 às 14:00? Responda SIM...") |
+| `buscar_conhecimento` | busca | Continua no passo fixo de antes: os trechos chegam ao modelo junto com a pergunta |
+| qualquer outra | | Ignorada, mesmo que o servidor liste (o registro em `acoes.py` é fechado) |
+
+- **Quem é o cliente não é parâmetro do modelo.** O `cliente` sai do esquema que o modelo vê e é sempre preenchido com o id da conversa. Se o modelo mandar um, o valor é descartado.
+- **Argumentos conferidos em código** antes de virar pendência: data `AAAA-MM-DD`, início `AAAA-MM-DDTHH:MM` (datas que existem), serviço só com letras (até 60), código de agendamento `[A-Za-z0-9-]`. Argumento inválido não vira pendência: o modelo fica sabendo e pode tentar de novo.
+- **No máximo 4 chamadas de ferramenta por mensagem.** Passou disso, o cliente recebe "Não consegui concluir esse pedido" e conta como um "não encontrei" para a transferência.
+- **A mensagem seguinte decide**, comparada inteira e já sem acento e pontuação: "sim", "confirmo", "pode", "ok", "isso mesmo" (e parecidas) executam; "não", "cancela", "deixa" descartam e respondem que nada foi feito; qualquer outra coisa, ou passar de `CONFIRMACAO_MINUTOS`, descarta e trata a mensagem normalmente. "Sim, mas cancele o do número X" não é confirmação.
+- **Executa uma vez só.** A pendência sai do banco num comando só (`DELETE ... RETURNING`) antes de chamar a ferramenta: entrega repetida do webhook ou dois "sim" seguidos não executam duas vezes.
+- **Pedir uma pessoa, "apagar meus dados", a equipe responder e apagar a conversa** descartam a pendência.
+- **O texto livre do modelo não acompanha uma ação pendente.** O cliente lê só a pergunta fixa, e depois só a frase fixa de sucesso ou a frase da ferramenta quando ela recusa ("Esse horário não está mais livre."). Falha de rede vira a mensagem genérica de problema técnico. Falha interna da ferramenta (sem frase pronta) vira "Não consegui concluir esse pedido agora", sem nenhum detalhe do servidor.
+- **Toda ação executada fica na conversa** como mensagem de sistema, para a equipe ver no aplicativo: o quê, quando e o resultado. Ela não vai ao cliente nem ao modelo, e some com "apagar meus dados".
+
+Com o Claude (`LLM_PROVIDER=anthropic`), o modelo escolhe pela API de tool use, uma ferramenta por vez. Sem chave, o `LLMFalso` escolhe por palavras-chave, de forma determinística. Dá para demonstrar e testar, mas é bem limitado:
+
+| O cliente escreve | O `LLMFalso` faz |
+|---|---|
+| "agendar"/"marcar" + serviço + dia + hora ("quero agendar um corte amanhã às 14h") | pede `agendar` |
+| "agendar"/"marcar" + serviço + dia, sem hora | consulta os horários livres |
+| "agendar" sem serviço ou dia | pede o serviço, o dia e a hora |
+| "horário livre"/"vaga"/"disponível" + "para <serviço>" + dia | consulta os horários livres |
+| "cancelar"/"desmarcar" | consulta os agendamentos; com um só (ou o código dele na frase), pede `cancelar_agendamento`; com vários, lista com os códigos |
+| "meus agendamentos" | lista os agendamentos |
+| qualquer outra coisa | responde com o trecho do acervo, como antes |
+
+Limites do `LLMFalso`: o serviço é só a primeira palavra depois de "agendar", "marcar" ou "para" ("design de sobrancelha" vira "design"); o dia é "hoje", "amanhã", "depois de amanhã", `10/12`, `10/12/2026` ou `2026-12-10` (não entende "sábado" nem "semana que vem"); a hora é `14h`, `14h30`, `14:00` ou "às 9". Não gera cobrança.
+
+Testes: `pytest services/agent` (servidor MCP simulado, sem rede). As ações usam um servidor de ferramentas falso em memória, `tests/agenda_falsa.py`, que também serve ao teste de ponta a ponta em `tests/test_acoes_ponta_a_ponta.py`.

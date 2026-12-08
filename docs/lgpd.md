@@ -10,6 +10,8 @@ Este documento descreve o que o sistema faz com dados pessoais. Ele não substit
 | Texto das mensagens (cliente, atendente virtual, equipe) | tabela `mensagens` | Dar contexto à conversa e deixar a equipe assumir |
 | Trechos do acervo usados em cada resposta | tabela `mensagens` | A equipe confere de onde veio a resposta |
 | Identificador da mensagem no WhatsApp | tabela `mensagens` | Reconhecer entrega repetida |
+| Ação que espera o "sim" do cliente (ferramenta, serviço, dia e hora ou código do agendamento) | tabela `pendencias`, uma por conversa | Executar só o que o cliente confirmou. Sai na confirmação, na desistência, na mensagem seguinte ou em `CONFIRMACAO_MINUTOS` (padrão 10) |
+| Registro de cada ação executada (o quê, quando, resultado) | tabela `mensagens`, como mensagem de sistema | A equipe vê o que o atendente fez em nome do cliente ([ADR 0012](adr/0012-acoes-pela-conversa.md)) |
 
 O que **não** é guardado: nome do perfil, foto, áudio, imagem, localização ou qualquer outro arquivo. Mensagem que não é texto é registrada só como "(mensagem que não é texto)".
 
@@ -25,7 +27,7 @@ A primeira resposta de toda conversa é um aviso: quem está respondendo é um a
 
 | Direito | Como é atendido |
 |---|---|
-| Eliminação | O cliente escreve "apagar meus dados" e a conversa inteira é apagada na hora, em qualquer situação. A equipe faz o mesmo pelo aplicativo ("Apagar conversa") ou por `DELETE /conversas/{id}` |
+| Eliminação | O cliente escreve "apagar meus dados" e a conversa inteira é apagada na hora, em qualquer situação, junto com a ação pendente e o registro das ações. A equipe faz o mesmo pelo aplicativo ("Apagar conversa") ou por `DELETE /conversas/{id}` |
 | Acesso | `GET /conversas/{id}` devolve tudo que existe sobre a conversa. A entrega ao cliente é feita pela equipe |
 | Revisão por pessoa | O cliente escreve "atendente" e a conversa passa para a equipe |
 | Informação | O aviso da primeira mensagem |
@@ -35,7 +37,7 @@ A primeira resposta de toda conversa é um aviso: quem está respondendo é um a
 | Operador | O que recebe | Quando |
 |---|---|---|
 | Meta (WhatsApp) | Telefone e todas as mensagens | Sempre: é o canal |
-| Anthropic | A pergunta, as últimas 6 falas da conversa e os trechos do acervo. **Não** recebe o telefone | Só com `LLM_PROVIDER=anthropic` |
+| Anthropic | A pergunta, as últimas 6 falas da conversa, os trechos do acervo e, quando o servidor MCP oferece a agenda, o resultado das consultas (horários livres e os agendamentos do próprio cliente). **Não** recebe o telefone nem o id da conversa | Só com `LLM_PROVIDER=anthropic` |
 | Serviço de embeddings | O texto da pergunta | Só com `EMBEDDINGS_PROVIDER=openai` |
 
 Com os padrões (`fake`), nada sai da máquina além do WhatsApp.
@@ -46,6 +48,7 @@ Com os padrões (`fake`), nada sai da máquina além do WhatsApp.
 - **Telefone mascarado para a equipe:** as rotas `/conversas` devolvem só os quatro últimos dígitos. A equipe responde pelo sistema e não precisa do número.
 - **Entrada autenticada:** o webhook só processa o que vem assinado pela Meta.
 - **Documento interno não chega ao cliente:** o atendente continua enxergando o acervo só pelo servidor MCP, que fixa `visibilidade=publico`. Há teste de vazamento pelo caminho do WhatsApp.
+- **Ação só com o cliente certo:** nas ferramentas de agenda, o cliente é sempre o id da conversa, preenchido pelo código. O modelo não escolhe de quem é o horário, e um cliente só consulta e cancela os próprios ([ADR 0012](adr/0012-acoes-pela-conversa.md)). O servidor MCP recebe esse id, nunca o telefone.
 - **Limite por cliente:** acima de `LIMITE_POR_MINUTO` mensagens por minuto, as mensagens são ignoradas e não são guardadas. A contagem fica só na memória do serviço, por um minuto.
 
 ## O que falta
@@ -55,4 +58,5 @@ Com os padrões (`fake`), nada sai da máquina além do WhatsApp.
 - **O backup do banco não é coberto** pela limpeza nem pelo "apagar meus dados".
 - **Sem registro de quem da equipe leu ou respondeu** cada conversa.
 - **Dado sensível escrito pelo cliente** (saúde, por exemplo) é guardado como qualquer mensagem e, com o Claude ligado, enviado à Anthropic.
+- **"Apagar meus dados" não mexe na agenda.** Os horários marcados ficam no servidor MCP, ligados ao id da conversa apagada, até a equipe cancelar. O id não leva ao telefone depois que a conversa some, mas o horário (serviço, dia e hora) continua lá.
 - A base legal de cada tratamento (execução de contrato, legítimo interesse, consentimento) é decisão do controlador e não está definida aqui.
