@@ -35,6 +35,8 @@ As ADRs [0004](0004-llm-do-agente.md) e [0010](0010-conversas-e-transferencia-pa
 
 9. **Toda ação executada fica registrada na conversa** (o quê, quando e o resultado), como mensagem de sistema que a equipe vê no aplicativo.
 
+10. **O servidor MCP ganha acesso ao banco, limitado a um papel e um esquema próprios.** A agenda falsa precisa guardar horários, mas a credencial do dono do banco daria ao servidor MCP o acervo inteiro (inclusive os documentos internos), as conversas e as mensagens. Isso desfaria a garantia da [ADR 0011](0011-autenticacao-entre-os-servicos.md) de que a regra de visibilidade não depende de o servidor MCP se comportar. Ele entra como o papel `mcp_agenda`: sem poderes especiais, dono só do esquema `agenda` e sem privilégio em nada fora dele. O papel e o esquema são criados por um passo de preparo que roda como superusuário a cada subida (`infra/banco/papel_da_agenda.sql`, serviço `db-preparo` do compose). A senha é `MCP_AGENDA_DB_PASSWORD`, sorteada por `infra/gerar_tokens.py`. O mesmo vale para as cobranças, quando entrarem.
+
 ## Ordem de entrega
 
 Cada item é uma issue e um PR pequeno. Nenhum depende de escolher provedor real.

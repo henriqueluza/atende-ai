@@ -21,7 +21,7 @@ O código está em `mcp_server/main.py` (a busca) e em `mcp_server/ferramentas_a
 | Protocolo | MCP, transporte Streamable HTTP |
 | Endereço local | `http://localhost:8001/mcp` |
 | Sessão | Nenhuma: cada chamada é independente |
-| Estado | A busca só lê. A agenda guarda horários no Postgres: este servidor **não é mais só leitura** ([ADR 0012](../../docs/adr/0012-acoes-pela-conversa.md)) |
+| Estado | A busca só lê. A agenda guarda horários no Postgres: este servidor **não é mais só leitura** ([ADR 0012](../../docs/adr/0012-acoes-pela-conversa.md)). No banco, ele só alcança o esquema `agenda`, como o papel `mcp_agenda` |
 | Autenticação | Quem chama este servidor envia `Authorization: Bearer` com o `MCP_SERVER_TOKEN`; sem ele a resposta é `401`, para todas as ferramentas (inclusive as que marcam e cancelam). Para chamar o core-api, ele usa o token de busca, que só alcança conteúdo público ([ADR 0011](../../docs/adr/0011-autenticacao-entre-os-servicos.md)) |
 
 ## Regra de visibilidade
@@ -245,7 +245,8 @@ A decisão sobre este formato está em [ADR 0001](../../docs/adr/0001-contrato-m
 | `MCP_SERVER_HOSTS` | `localhost,127.0.0.1,mcp-server` | Valores de `Host` aceitos. Outro `Host` recebe 421 (proteção contra DNS rebinding) |
 | `SERVICOS_ARQUIVO` | nenhum | Caminho do catálogo de serviços. Sem ela, o servidor sobe só com `buscar_conhecimento`. No `docker compose`, é o arquivo da sua máquina montado no contêiner (padrão `./exemplos/servicos.toml`) |
 | `AGENDA_PROVIDER` | `fake` | Onde ficam os horários. `fake` é o único por enquanto: tabela própria no Postgres. Outro valor impede o servidor de subir |
-| `DATABASE_URL` | obrigatório com catálogo | Banco da agenda. Com catálogo e sem banco o servidor não sobe (não cai para a memória). Usuário e senha em `PGUSER` e `PGPASSWORD`, como nos outros serviços |
+| `DATABASE_URL` | obrigatório com catálogo | Banco da agenda. Com catálogo e sem banco o servidor não sobe (não cai para a memória). A tabela fica no esquema `agenda`, que já tem de existir (sem ele o servidor não sobe). Usuário e senha em `PGUSER` e `PGPASSWORD`: no `docker compose`, o papel `mcp_agenda` e a `MCP_AGENDA_DB_PASSWORD`, nunca o dono do banco |
+| `MCP_AGENDA_DB_PASSWORD` | obrigatório no `docker compose` | Senha do papel `mcp_agenda`, sorteada por `python infra/gerar_tokens.py`. O papel só alcança o esquema `agenda`: não lê o acervo, as conversas nem as mensagens ([ADR 0012](../../docs/adr/0012-acoes-pela-conversa.md), item 10). O serviço `db-preparo` cria o papel e o esquema e acerta a senha com a do `.env` a cada subida |
 | `NEGOCIO_FUSO` | `America/Sao_Paulo` | Fuso dos horários do negócio (nome da base de fusos, como `America/Manaus`) |
 | `AGENDA_DIAS_ADIANTE` | `60` | Até quantos dias à frente se pode marcar (1 a 365) |
 | `AGENDA_MAXIMO_POR_CLIENTE` | `3` | Horários futuros marcados ao mesmo tempo por cliente (1 a 20) |
