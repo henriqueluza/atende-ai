@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { criarServidorDeExemplo, SEM_RESPOSTA } from '../src/api/exemplo';
-import { lerConversa, lerDocumento, lerResumoDaConversa } from '../src/api/real';
+import { criarServidorReal, lerConversa, lerDocumento, lerResumoDaConversa, type Ponte } from '../src/api/real';
 
 describe('servidor de exemplo', () => {
   it('o atendente nunca responde com conteúdo de documento interno', async () => {
@@ -135,6 +135,85 @@ describe('lerDocumento', () => {
       expect(conversa?.mensagens.map((m) => m.autor)).toEqual(['agente', 'cliente']);
       expect(conversa?.mensagens[0].fontes).toHaveLength(1);
       expect(lerConversa({ ...resumo, mensagens: 'nada' })).toBeNull();
+    });
+
+    describe('arquivos do cliente', () => {
+      const base = {
+        id: '00000000-0000-4000-9000-000000000001', telefone: '•••••••••1234', situacao: 'aguardando_humano',
+        criada_em: '2026-11-27T10:00:00Z', atualizada_em: '2026-11-27T10:05:00Z', mensagens: [],
+      };
+      const PDF = { id: '00000000-0000-4000-a001-000000000001', nome: 'comprovante.pdf', tipo: 'application/pdf', tamanho: 186412, criado_em: '2026-11-27T10:04:00Z' };
+
+      it('lê a lista com id, nome, tipo, tamanho e data, sem conteúdo', () => {
+        const conversa = lerConversa({ ...base, arquivos: [PDF, { ...PDF, id: '00000000-0000-4000-a001-000000000002', nome: 'cor.png', tipo: 'image/png', tamanho: 0 }] });
+        expect(conversa?.arquivos).toEqual([
+          { id: PDF.id, nome: 'comprovante.pdf', tipo: 'application/pdf', tamanho: 186412, criadoEm: '2026-11-27T10:04:00Z' },
+          { id: '00000000-0000-4000-a001-000000000002', nome: 'cor.png', tipo: 'image/png', tamanho: 0, criadoEm: '2026-11-27T10:04:00Z' },
+        ]);
+      });
+
+      it('conversa sem arquivo e servidor antigo (sem o campo) dão lista vazia, sem erro', () => {
+        expect(lerConversa({ ...base, arquivos: [] })?.arquivos).toEqual([]);
+        expect(lerConversa(base)?.arquivos).toEqual([]);
+        expect(lerConversa({ ...base, arquivos: null })?.arquivos).toEqual([]);
+        expect(lerConversa({ ...base, arquivos: 'x' })?.arquivos).toEqual([]);
+      });
+
+      it('descarta o que vem fora do contrato: tipo fora da lista, id que não é UUID, tamanho estranho', () => {
+        const ruins = [
+          { ...PDF, tipo: 'text/html' }, { ...PDF, tipo: 'image/svg+xml' }, { ...PDF, id: '../x' }, { ...PDF, tamanho: -1 },
+          { ...PDF, tamanho: '10' }, { ...PDF, nome: '' }, { ...PDF, criado_em: null }, null, 'arquivo',
+        ];
+        expect(lerConversa({ ...base, arquivos: [...ruins, PDF] })?.arquivos.map((a) => a.id)).toEqual([PDF.id]);
+      });
+
+      it('o exemplo tem uma conversa com um PDF e uma imagem, e as mensagens como o servidor registra', async () => {
+        const servidor = novo();
+        const conversas = await Promise.all((await servidor.listarConversas()).map((r) => servidor.detalharConversa(r.id)));
+        const comArquivos = conversas.filter((c) => c.arquivos.length > 0);
+        expect(comArquivos.length).toBeGreaterThanOrEqual(1);
+        const [conversa] = comArquivos;
+        expect(new Set(conversa.arquivos.map((a) => a.tipo.split('/')[0]))).toEqual(new Set(['application', 'image']));
+        for (const arquivo of conversa.arquivos) {
+          expect(conversa.mensagens.some((m) => m.autor === 'cliente' && m.texto.startsWith(`(enviou um arquivo: ${arquivo.nome})`))).toBe(true);
+          expect(lerConversa({ ...base, arquivos: [{ ...arquivo, criado_em: arquivo.criadoEm }] })?.arquivos).toHaveLength(1);
+        }
+        // Conversa sem arquivo também existe, para ver a tela sem a seção.
+        expect(conversas.some((c) => c.arquivos.length === 0)).toBe(true);
+      });
+
+      it('no exemplo, salvar não grava nada e diz que é exemplo; arquivo de outra conversa é recusado', async () => {
+        const servidor = novo();
+        const conversas = await Promise.all((await servidor.listarConversas()).map((r) => servidor.detalharConversa(r.id)));
+        const comArquivo = conversas.find((c) => c.arquivos.length > 0)!;
+        const outra = conversas.find((c) => c.arquivos.length === 0)!;
+        expect(await servidor.salvarArquivo(comArquivo.id, comArquivo.arquivos[0].id)).toEqual({ situacao: 'exemplo' });
+        await expect(servidor.salvarArquivo(outra.id, comArquivo.arquivos[0].id)).rejects.toMatchObject({ tipo: 'recusado' });
+      });
+
+      it('pela ponte, a tela manda só os dois ids e entende salvo, cancelado e erro', async () => {
+        const pedidos: unknown[][] = [];
+        let resposta: unknown = { ok: true, dados: { salvo: true, nome: 'comprovante.pdf' } };
+        const ponte = {
+          plataforma: 'darwin',
+          chamar: async () => ({ ok: true, dados: null }),
+          enderecos: async () => ({ ok: true, dados: { coreApi: '', mcp: '', agente: '' } }),
+          salvarEnderecos: async () => ({ ok: true, dados: { coreApi: '', mcp: '', agente: '' } }),
+          salvarArquivo: async (...argumentos: unknown[]) => (pedidos.push(argumentos), resposta),
+        } as unknown as Ponte;
+        const servidor = criarServidorReal(ponte);
+        expect(await servidor.salvarArquivo(base.id, PDF.id)).toEqual({ situacao: 'salvo', nome: 'comprovante.pdf' });
+        expect(pedidos).toEqual([[base.id, PDF.id]]);
+        resposta = { ok: true, dados: { salvo: false } };
+        expect(await servidor.salvarArquivo(base.id, PDF.id)).toEqual({ situacao: 'cancelado' });
+        resposta = { ok: false, erro: { tipo: 'recusado', mensagem: 'Este arquivo não está mais no servidor.' } };
+        await expect(servidor.salvarArquivo(base.id, PDF.id)).rejects.toMatchObject({ tipo: 'recusado', message: 'Este arquivo não está mais no servidor.' });
+        resposta = { ok: true, dados: { bytes: [1, 2, 3] } };
+        await expect(servidor.salvarArquivo(base.id, PDF.id)).rejects.toMatchObject({ tipo: 'erro' });
+        // id malformado nem atravessa a ponte
+        await expect(servidor.salvarArquivo('../x', PDF.id)).rejects.toMatchObject({ tipo: 'invalido' });
+        expect(pedidos).toHaveLength(4);
+      });
     });
   });
 });

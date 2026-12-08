@@ -1,7 +1,8 @@
 import { ChartLine, FileText, Menu as IconeMenu, MessageCircle, MessagesSquare, Search, Settings } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { lembrarOrigem, origemInicial, servidorPara, temPonte, type Origem, type Saude } from './api';
+import { avisoDoSalvamento, criarSalvamentos, emAndamento } from './api/salvamentos';
 import { Marca } from './components/Comuns';
 import { ContextoDoApp, irPara, useRota, type Rota } from './contexto';
 import { Atendente } from './screens/Atendente';
@@ -54,11 +55,23 @@ export function App() {
   const busca = useRef<HTMLInputElement>(null);
   const servidor = useMemo(() => servidorPara(origem), [origem]);
 
-  const avisar = useCallback((texto: string) => {
+  const avisar = useCallback((texto: string, duracao = 4000) => {
     const id = Date.now() + Math.random();
     definirAvisos((antes) => [...antes, { id, texto }]);
-    setTimeout(() => definirAvisos((antes) => antes.filter((aviso) => aviso.id !== id)), 4000);
+    setTimeout(() => definirAvisos((antes) => antes.filter((aviso) => aviso.id !== id)), duracao);
   }, []);
+
+  // Arquivo do cliente sendo salvo: o andamento fica aqui, fora das telas, e o resultado vira um
+  // aviso em qualquer tela (a pessoa pode ter trocado de conversa enquanto o diálogo estava aberto).
+  const [salvamentos] = useState(() =>
+    criarSalvamentos({
+      aoTerminar(salvamento) {
+        const texto = avisoDoSalvamento(salvamento);
+        if (texto) avisar(texto, salvamento.andamento.fase === 'falhou' ? 10_000 : 6000);
+      },
+    }),
+  );
+  const salvandoAgora = emAndamento(useSyncExternalStore(salvamentos.assinar, salvamentos.estado));
 
   const app = useMemo(
     () => ({
@@ -70,12 +83,13 @@ export function App() {
         definirOrigem(nova);
       },
       avisar,
+      salvamentos,
       pedirEnvio: (arquivos: File[] = []) => definirEnvio(arquivos),
       revisao,
       acervoMudou: () => definirRevisao((antes) => antes + 1),
       informarAguardando,
     }),
-    [servidor, origem, avisar, revisao],
+    [servidor, origem, avisar, salvamentos, revisao],
   );
 
   // Situação dos serviços: confere ao abrir e a cada 20 segundos.
@@ -226,6 +240,19 @@ export function App() {
             <kbd aria-hidden="true">{mac ? '⌘K' : 'Ctrl K'}</kbd>
           </form>
           <div className="barra-direita">
+            {/* De qualquer tela: há um arquivo do cliente sendo salvo, e de qual conversa ele é. */}
+            <span className="andamento-global" role="status">
+              {salvandoAgora && (
+                <a className="pilula" href={`#/conversas/${salvandoAgora.conversa}`} title={salvandoAgora.nome}>
+                  <span className="girando" aria-hidden="true" />
+                  {/* Na janela estreita some "arquivo de": o fim do telefone é o que identifica o cliente. */}
+                  <span className="texto">
+                    Salvando <span className="oculta-estreito">arquivo de </span>
+                    {salvandoAgora.telefone}
+                  </span>
+                </a>
+              )}
+            </span>
             {origem === 'exemplo' && (
               <span className="pilula aviso" title="Nada aqui vem do seu servidor nem é salvo.">
                 Dados de exemplo

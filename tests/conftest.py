@@ -19,6 +19,13 @@ from mcp.server.mcpserver import MCPServer
 from mcp_server.main import criar_servidor
 
 
+@pytest.fixture(autouse=True)
+def sem_agenda_no_ambiente(monkeypatch):
+    """O servidor MCP destes testes é só o da busca, mesmo com SERVICOS_ARQUIVO exportada no
+    shell de quem roda (com ela, criar_app() montaria a agenda e pediria o banco)."""
+    monkeypatch.delenv("SERVICOS_ARQUIVO", raising=False)
+
+
 @dataclass
 class Sistema:
     core_api: TestClient  # para ingerir, como o `ingest` faz

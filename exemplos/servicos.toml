@@ -1,0 +1,95 @@
+# Catálogo de serviços do Salão Bela Vista: o que o atendente pode agendar pelo WhatsApp.
+#
+# A equipe edita este arquivo. O servidor MCP lê o caminho em SERVICOS_ARQUIVO ao subir (no
+# docker compose, este arquivo já vem montado). Depois de mudar, reinicie o servidor MCP:
+#   docker compose restart mcp-server
+# Arquivo com erro impede o servidor de subir, com uma mensagem dizendo o que corrigir.
+#
+# Os preços são os de servicos-e-precos.md e o funcionamento é o de faq-salao.md. Ao mudar um,
+# mude o outro: o atendente responde dúvidas pelo acervo e agenda e cobra por este catálogo.
+
+[funcionamento]
+# segunda, terca, quarta, quinta, sexta, sabado, domingo (com ou sem acento)
+dias = ["terca", "quarta", "quinta", "sexta", "sabado"]
+abertura = "09:00"
+fechamento = "19:00"
+# De quanto em quanto tempo começa um horário. Um serviço só é oferecido num horário se
+# terminar até o fechamento.
+intervalo_minutos = 30
+
+# Cada serviço: nome (como o cliente vai pedir), duração em minutos e preço em centavos
+# (R$ 80,00 = 8000). O preço é o que vai na cobrança: o atendente nunca decide valor.
+#
+# Coloração, mechas e progressiva ficam de fora: o valor é "a partir de" e só se fecha na
+# avaliação, que é gratuita e pode ser marcada. Pacotes e o dia da noiva são combinados com a
+# equipe.
+
+[[servicos]]
+nome = "Corte feminino"
+duracao_minutos = 60
+preco_centavos = 8000
+
+[[servicos]]
+nome = "Corte masculino"
+duracao_minutos = 30
+preco_centavos = 4500
+
+[[servicos]]
+nome = "Corte infantil"
+duracao_minutos = 30
+preco_centavos = 3500
+
+[[servicos]]
+nome = "Escova"
+duracao_minutos = 45
+preco_centavos = 5000
+
+[[servicos]]
+nome = "Hidratação"
+duracao_minutos = 60
+preco_centavos = 7000
+
+[[servicos]]
+nome = "Avaliação de coloração e química"
+duracao_minutos = 30
+preco_centavos = 0
+
+[[servicos]]
+nome = "Manicure"
+duracao_minutos = 45
+preco_centavos = 3500
+
+[[servicos]]
+nome = "Pedicure"
+duracao_minutos = 45
+preco_centavos = 4000
+
+[[servicos]]
+nome = "Manicure e pedicure"
+duracao_minutos = 90
+preco_centavos = 6800
+
+[[servicos]]
+nome = "Esmaltação em gel"
+duracao_minutos = 60
+preco_centavos = 9000
+
+[[servicos]]
+nome = "Design de sobrancelha"
+duracao_minutos = 30
+preco_centavos = 4000
+
+[[servicos]]
+nome = "Design de sobrancelha com henna"
+duracao_minutos = 45
+preco_centavos = 5500
+
+[[servicos]]
+nome = "Buço"
+duracao_minutos = 15
+preco_centavos = 2000
+
+[[servicos]]
+nome = "Maquiagem social"
+duracao_minutos = 60
+preco_centavos = 13000

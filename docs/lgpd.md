@@ -13,6 +13,7 @@ Este documento descreve o que o sistema faz com dados pessoais. Ele não substit
 | Ação que espera o "sim" do cliente (ferramenta, serviço, dia e hora ou código do agendamento) | tabela `pendencias`, uma por conversa | Executar só o que o cliente confirmou. Sai na confirmação, na desistência, na mensagem seguinte ou em `CONFIRMACAO_MINUTOS` (padrão 10) |
 | Registro de cada ação executada (o quê, quando, resultado) | tabela `mensagens`, como mensagem de sistema | A equipe vê o que o atendente fez em nome do cliente ([ADR 0012](adr/0012-acoes-pela-conversa.md)) |
 | Arquivos que o cliente envia (PDF, JPG, PNG): conteúdo, nome saneado, tipo, tamanho e data | tabela `arquivos_da_conversa` | A equipe vê o documento que o cliente mandou (receita, comprovante, exame) |
+| Horários marcados: id da conversa, serviço, início, fim e situação | tabela `agenda.agendamentos` (servidor MCP, que só alcança esse esquema) | Marcar, consultar e cancelar horários pela conversa ([ADR 0012](adr/0012-acoes-pela-conversa.md)). Não tem telefone nem texto: o cliente aparece só pelo id da conversa |
 
 O que **não** é guardado: nome do perfil, foto de perfil, áudio, vídeo, figurinha, localização ou arquivo de outro tipo. Mensagem que não é texto nem arquivo aceito é registrada só como "(mensagem que não é texto)".
 
@@ -65,6 +66,7 @@ Com os padrões (`fake`), nada sai da máquina além do WhatsApp.
 
 - **Sem login por pessoa nas rotas da equipe.** `/conversas` exige um token ([ADR 0011](adr/0011-autenticacao-entre-os-servicos.md)) e fica na porta 8002, presa em `127.0.0.1`. O token é um só para a equipe toda: quem lê o `.env` lê as conversas, e não há registro de quem leu ou respondeu. Precisa de login antes de qualquer uso fora de um computador só.
 - **Sem criptografia própria.** As mensagens e os arquivos ficam em claro no Postgres. A proteção em repouso depende do disco e do banco de quem hospeda.
+- **Horários marcados não são apagados com a conversa.** Nem o "apagar meus dados" nem o prazo de guarda removem as linhas de `agenda.agendamentos`. Depois que a conversa some, o horário fica ligado a um id que não aponta mais para telefone nenhum, mas continua guardado. Falta decidir o prazo de guarda da agenda e ligar a eliminação da conversa à dela.
 - **O backup do banco não é coberto** pela limpeza nem pelo "apagar meus dados".
 - **Sem registro de quem da equipe leu ou respondeu** cada conversa.
 - **Dado sensível escrito pelo cliente** (saúde, por exemplo) é guardado como qualquer mensagem e, com o Claude ligado, enviado à Anthropic.

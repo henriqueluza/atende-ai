@@ -1,4 +1,4 @@
-"""Gera no .env os tokens que os serviços exigem (ADR 0011) e a senha do banco.
+"""Gera no .env os tokens que os serviços exigem (ADR 0011) e as senhas do banco.
 
 python infra/gerar_tokens.py            # completa o .env desta pasta
 python infra/gerar_tokens.py --trocar   # sorteia tokens novos (depois: docker compose up -d)
@@ -8,6 +8,8 @@ Se o .env ainda não existe, ele nasce como cópia do .env.example.
 
 A senha do banco só é sorteada quando falta, e nem o --trocar mexe nela: o Postgres fixa
 a senha ao criar o volume, e uma senha nova no .env deixaria os serviços sem acesso aos dados.
+A senha do papel da agenda (o único acesso do servidor MCP ao banco, ADR 0012) segue o mesmo
+molde: sorteada quando falta, nunca trocada sozinha.
 """
 
 import argparse
@@ -48,8 +50,9 @@ def completar(env: Path, exemplo: Path, trocar: bool = False) -> list[str]:
             linhas.append(nova)
         escritas.append(variavel)
 
-    if _completar_senha_do_banco(linhas):
-        escritas.append(SENHA_DO_BANCO)
+    for variavel, titulo in SENHAS:
+        if _completar_senha(linhas, variavel, titulo):
+            escritas.append(variavel)
 
     if escritas or not env.exists():
         _gravar(env, "\n".join(linhas) + "\n")
@@ -60,20 +63,27 @@ SENHA_DO_BANCO = "POSTGRES_PASSWORD"
 TITULO_DA_SENHA = "# --- Senha do banco (sorteada por infra/gerar_tokens.py) ---"
 # A que o .env.example trazia. Está publicada no repositório, então quem ainda a usa é avisado.
 SENHA_DE_EXEMPLO = "troque-esta-senha-local"
+# O papel mcp_agenda, que só alcança o esquema da agenda. O preparo do banco no docker compose
+# acerta a senha do papel com a deste arquivo a cada subida.
+SENHA_DA_AGENDA = "MCP_AGENDA_DB_PASSWORD"
+TITULO_DA_SENHA_DA_AGENDA = (
+    "# --- Senha do papel da agenda no banco (sorteada por infra/gerar_tokens.py) ---"
+)
+SENHAS = ((SENHA_DO_BANCO, TITULO_DA_SENHA), (SENHA_DA_AGENDA, TITULO_DA_SENHA_DA_AGENDA))
 
 
-def _completar_senha_do_banco(linhas: list[str]) -> bool:
-    """Sorteia a senha do banco se ela falta ou está vazia. Nunca troca uma que já existe."""
-    posicoes = [i for i, linha in enumerate(linhas) if _chave(linha) == SENHA_DO_BANCO]
+def _completar_senha(linhas: list[str], variavel: str, titulo: str) -> bool:
+    """Sorteia a senha se ela falta ou está vazia. Nunca troca uma que já existe."""
+    posicoes = [i for i, linha in enumerate(linhas) if _chave(linha) == variavel]
     if any(_valor(linhas[i]) for i in posicoes):
         return False
-    nova = f"{SENHA_DO_BANCO}={secrets.token_urlsafe(32)}"
+    nova = f"{variavel}={secrets.token_urlsafe(32)}"
     if posicoes:
         linhas[posicoes[0]] = nova
         for repetida in reversed(posicoes[1:]):
             del linhas[repetida]
     else:
-        linhas += ["", TITULO_DA_SENHA, nova]
+        linhas += ["", titulo, nova]
     return True
 
 

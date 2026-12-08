@@ -89,6 +89,40 @@ def test_senha_do_banco_que_ja_existe_nunca_e_trocada(pasta, opcoes, capsys):
     assert "POSTGRES_PASSWORD" not in saida.out and saida.err == ""
 
 
+@pytest.mark.parametrize("exemplo", ["MCP_AGENDA_DB_PASSWORD=\n", "OUTRA=1\n", ""])
+def test_instalacao_nova_ganha_senha_do_papel_da_agenda_sorteada(tmp_path, exemplo, capsys):
+    (tmp_path / ".env.example").write_text(exemplo, encoding="utf-8")
+    env = tmp_path / ".env"
+
+    assert gerar_tokens.main(["--env", str(env)]) == 0
+
+    valores = _ler(env)
+    senha = valores["MCP_AGENDA_DB_PASSWORD"]
+    assert len(senha) >= 32
+    assert env.read_text(encoding="utf-8").count("MCP_AGENDA_DB_PASSWORD=") == 1
+    outras = {valores[token] for token in gerar_tokens.VARIAVEIS} | {valores["POSTGRES_PASSWORD"]}
+    assert senha not in outras
+    saida = capsys.readouterr()
+    assert senha not in saida.out + saida.err and "MCP_AGENDA_DB_PASSWORD" in saida.out
+
+
+@pytest.mark.parametrize("opcoes", [[], ["--trocar"]])
+def test_senha_do_papel_da_agenda_que_ja_existe_nunca_e_trocada(pasta, opcoes, capsys):
+    env = pasta / ".env"
+    env.write_text("MCP_AGENDA_DB_PASSWORD=a-senha-que-o-papel-conhece\n", encoding="utf-8")
+
+    gerar_tokens.main(["--env", str(env), *opcoes])
+
+    assert _ler(env)["MCP_AGENDA_DB_PASSWORD"] == "a-senha-que-o-papel-conhece"
+    assert "MCP_AGENDA_DB_PASSWORD" not in capsys.readouterr().out
+
+
+def test_o_exemplo_do_repositorio_nao_traz_senha_do_papel_da_agenda():
+    exemplo = _ler(Path(__file__).parent.parent / ".env.example")
+
+    assert exemplo["MCP_AGENDA_DB_PASSWORD"] == ""
+
+
 def test_quem_ainda_usa_a_senha_de_exemplo_e_avisado_sem_que_ela_seja_trocada(pasta, capsys):
     env = pasta / ".env"
     env.write_text(f"POSTGRES_PASSWORD={gerar_tokens.SENHA_DE_EXEMPLO}\n", encoding="utf-8")
