@@ -190,14 +190,17 @@ def _depois_da_ferramenta(passo: Passo, pergunta: str, normal: str) -> Decisao:
         return Responder(passo.erro or SEM_RESPOSTA)
     resultado = passo.resultado
     if passo.chamada.ferramenta == "consultar_horarios":
-        nome = _curto((resultado.get("servico") or {}).get("nome", ""))
+        servico = resultado.get("servico")
+        nome = _curto(servico.get("nome", "") if isinstance(servico, dict) else servico or "")
         dia = _data_br(str(resultado.get("dia", "")))
-        horarios = [_curto(hora, 5) for hora in resultado.get("horarios") or []][:12]
+        livres = resultado.get("horarios")
+        horarios = [_curto(hora, 5) for hora in livres][:12] if isinstance(livres, list) else []
         if not horarios:
             return Responder(f"Não há horário livre para {nome} em {dia}.")
         return Responder(f"Horários livres para {nome} em {dia}: {', '.join(horarios)}.")
     if passo.chamada.ferramenta == "consultar_agendamentos":
-        agendamentos = [a for a in resultado.get("agendamentos") or [] if isinstance(a, dict)]
+        lista = resultado.get("agendamentos")
+        agendamentos = [a for a in lista if isinstance(a, dict)] if isinstance(lista, list) else []
         if not agendamentos:
             return Responder(SEM_AGENDAMENTOS)
         if _CANCELAR.search(normal):
@@ -335,8 +338,8 @@ class LLMClaude:
             tool_choice={"type": "auto", "disable_parallel_tool_use": True},
             messages=mensagens,
         )
-        if resposta.stop_reason == "tool_use":
-            uso = next(bloco for bloco in resposta.content if bloco.type == "tool_use")
+        uso = next((bloco for bloco in resposta.content if bloco.type == "tool_use"), None)
+        if resposta.stop_reason == "tool_use" and uso is not None:
             argumentos = uso.input if isinstance(uso.input, dict) else {}
             return Chamar(uso.name, dict(argumentos), uso.id, resposta.content)
         if resposta.stop_reason != "end_turn":  # recusa ou resposta cortada no meio

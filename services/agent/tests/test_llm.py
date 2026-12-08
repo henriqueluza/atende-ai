@@ -235,3 +235,20 @@ def test_llm_falso_nao_pede_ferramenta_que_nao_foi_oferecida():
     decisao = LLMFalso().decidir("Quero agendar um corte amanhã às 14h", [], [], [], [], HOJE)
 
     assert not isinstance(decisao, Chamar)
+
+
+@pytest.mark.parametrize(
+    ("ferramenta", "resultado"),
+    [
+        ("consultar_horarios", {"servico": "corte", "dia": "2026-11-28", "horarios": None}),
+        ("consultar_horarios", {}),
+        ("consultar_agendamentos", {"agendamentos": "nenhum"}),
+        ("outra", {"x": 1}),
+    ],
+)
+def test_llm_falso_aguenta_resultado_fora_do_formato(ferramenta, resultado):
+    passos = [Passo(Chamar(ferramenta, {}), resultado=resultado)]
+
+    decisao = LLMFalso().decidir("cancelar", [], [], [], passos, HOJE)
+
+    assert isinstance(decisao, Responder)
