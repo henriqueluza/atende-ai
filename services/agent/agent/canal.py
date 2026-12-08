@@ -13,6 +13,8 @@ from typing import Any, Protocol
 
 import httpx
 
+from agent.arquivos import ArquivoRecusado, Midia, Motivo, baixar_da_meta, ler_midia
+
 log = logging.getLogger("agent")
 
 # O WhatsApp recusa texto maior que isso numa mensagem.
@@ -26,6 +28,9 @@ class ErroDeCanal(Exception):
 class Canal(Protocol):
     async def enviar(self, telefone: str, texto: str) -> None: ...
 
+    async def baixar(self, midia: Midia, maximo: int) -> bytes:
+        """O conteúdo da mídia, com até `maximo` bytes. Falha vira ArquivoRecusado."""
+
 
 class CanalFalso:
     """Não envia nada: guarda o que seria enviado. Para os testes e para rodar sem chave."""
@@ -33,17 +38,33 @@ class CanalFalso:
     def __init__(self) -> None:
         # Só as últimas: num serviço que fica dias no ar, a lista não pode crescer sem fim.
         self.enviadas: deque[tuple[str, str]] = deque(maxlen=1000)
+        # O que a Meta devolveria para cada id de mídia. Id que não está aqui: falha no download.
+        self.midias: dict[str, bytes] = {}
 
     async def enviar(self, telefone: str, texto: str) -> None:
         self.enviadas.append((telefone, texto))
+
+    async def baixar(self, midia: Midia, maximo: int) -> bytes:
+        conteudo = self.midias.get(midia.id)
+        if conteudo is None:
+            raise ArquivoRecusado(Motivo.FALHA)
+        if len(conteudo) > maximo:  # o mesmo corte do download de verdade
+            raise ArquivoRecusado(Motivo.TAMANHO)
+        return conteudo
 
 
 class CanalWhatsApp:
     def __init__(self, numero_id: str, token: str, cliente: httpx.AsyncClient) -> None:
         """`cliente` já aponta para a Graph API na versão escolhida (ver agent/config.py)."""
+        self._numero_id = numero_id
         self._caminho = f"/{numero_id}/messages"
+        self._token = token
         self._cabecalhos = {"Authorization": f"Bearer {token}"}
         self._cliente = cliente
+
+    async def baixar(self, midia: Midia, maximo: int) -> bytes:
+        """Em duas etapas, só de domínios da Meta. Ver agent/arquivos.py."""
+        return await baixar_da_meta(self._cliente, self._token, self._numero_id, midia.id, maximo)
 
     async def enviar(self, telefone: str, texto: str) -> None:
         corpo = {
@@ -111,6 +132,7 @@ class Recebida:
     id: str  # identificador dado pelo WhatsApp; serve para reconhecer entrega repetida
     telefone: str
     texto: str | None  # None: não era texto (áudio, imagem, figurinha...)
+    midia: Midia | None = None  # documento ou imagem (ver agent/arquivos.py)
 
 
 def ler_notificacao(dados: Any, numero_id: str) -> list[Recebida]:
@@ -135,7 +157,8 @@ def ler_notificacao(dados: Any, numero_id: str) -> list[Recebida]:
             ):
                 continue
             texto = _campo(mensagem, "text", "body") if mensagem.get("type") == "text" else None
-            recebidas.append(Recebida(id, telefone, texto if isinstance(texto, str) else None))
+            texto = texto if isinstance(texto, str) else None
+            recebidas.append(Recebida(id, telefone, texto, ler_midia(mensagem)))
     return recebidas
 
 

@@ -11,8 +11,20 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+import anyio
 from anyio import to_thread
 
+from agent.arquivos import (
+    ARQUIVO_RECEBIDO,
+    Arquivo,
+    ArquivoRecusado,
+    Midia,
+    Motivo,
+    descrever,
+    nota_da_recusa,
+    receber_arquivo,
+    texto_da_recusa,
+)
 from agent.atendente import PERGUNTA_MAXIMA, SCORE_MINIMO, Buscar, ErroDeBusca, responder
 from agent.canal import TAMANHO_MAXIMO, Canal, Recebida
 from agent.conversas import Autor, Conversa, Mensagem, Repositorio, Resumo, Situacao
@@ -31,6 +43,8 @@ class Regras:
     historico: int = 6  # falas anteriores que o modelo recebe
     k: int = 3
     score_minimo: float = SCORE_MINIMO
+    arquivo_maximo_mb: int = 10  # tamanho máximo de um arquivo enviado pelo cliente
+    arquivos_por_conversa: int = 20
 
 
 class ConversaNaoEncontrada(Exception):
@@ -86,6 +100,8 @@ class Atendimento:
         self._regras = regras or Regras()
         self._agora = agora
         self._chegadas: dict[str, list[datetime]] = {}
+        # Vários arquivos chegando juntos: só um confirma e transfere (ver _receber_arquivo).
+        self._trava_dos_arquivos = anyio.Lock()
 
     def _passou_do_limite(self, telefone: str, agora: datetime) -> bool:
         """Conta tudo que chega de cada telefone no último minuto, só na memória do processo.
@@ -122,7 +138,8 @@ class Atendimento:
             log.info("Conversa %s apagada a pedido do cliente.", conversa.id)
             return
 
-        do_cliente = Mensagem(Autor.CLIENTE, texto[:TAMANHO_MAXIMO] or TEXTO_QUE_NAO_E_TEXTO, agora)
+        recebido = descrever(recebida.midia) if recebida.midia else texto or TEXTO_QUE_NAO_E_TEXTO
+        do_cliente = Mensagem(Autor.CLIENTE, recebido[:TAMANHO_MAXIMO], agora)
         if not await _fora(self._repositorio.registrar, conversa.id, do_cliente, recebida.id):
             return  # o WhatsApp entregou a mesma mensagem de novo
         if nova:
@@ -131,12 +148,16 @@ class Atendimento:
         if conversa.situacao != Situacao.COM_AGENTE:
             parada_ha = agora - conversa.atualizada_em
             if parada_ha < timedelta(hours=regras.devolver_apos_horas):
+                if recebida.midia:  # a equipe vê o arquivo, mas o virtual não diz nada
+                    await self._receber_arquivo(conversa, recebida.midia, agora)
                 return  # a equipe está cuidando: o virtual fica calado
             # A equipe não consegue mais responder depois de 24h (regra do WhatsApp), então a
             # conversa volta para o atendente virtual em vez de ficar sem ninguém.
             await _fora(self._repositorio.mudar, conversa.id, Situacao.COM_AGENTE, 0)
 
-        if not texto:
+        if recebida.midia:
+            await self._receber_arquivo(conversa, recebida.midia, agora)
+        elif not texto:
             await self._dizer(conversa, Autor.SISTEMA, SO_TEXTO)
         elif _pede_uma_pessoa(texto):
             await self._transferir(conversa, TRANSFERIDA)
@@ -179,6 +200,54 @@ class Atendimento:
             await _fora(self._repositorio.mudar, conversa.id, Situacao.COM_AGENTE, seguidas)
             await self._dizer(conversa, Autor.AGENTE, NAO_SEI)
 
+    async def _receber_arquivo(self, conversa: Conversa, midia: Midia, agora: datetime) -> None:
+        """Guarda o arquivo e passa a conversa à equipe, porque o virtual não lê o conteúdo.
+
+        A situação é lida de novo depois do download: se a conversa já foi para a equipe
+        (outro arquivo chegou junto, ou ela já estava lá), o virtual fica calado para o cliente.
+        """
+        regras = self._regras
+        try:
+            arquivo = await receber_arquivo(
+                self._canal,
+                self._repositorio,
+                conversa.id,
+                midia,
+                agora,
+                regras.arquivo_maximo_mb,
+                regras.arquivos_por_conversa,
+            )
+        except ArquivoRecusado as recusa:
+            # Só o motivo: nem o nome do arquivo, nem a legenda, nem o conteúdo.
+            log.info("Arquivo recusado na conversa %s: %s.", conversa.id, recusa.motivo)
+            if recusa.motivo == Motivo.SEM_CONVERSA:
+                return  # apagada durante o download ("apagar meus dados"): ninguém a avisar
+            atual = await _fora(self._repositorio.obter, conversa.id)
+            if atual is None:
+                return
+            if atual.situacao == Situacao.COM_AGENTE:
+                aviso = texto_da_recusa(
+                    recusa.motivo, regras.arquivo_maximo_mb, regras.arquivos_por_conversa
+                )
+                await self._dizer(conversa, Autor.SISTEMA, aviso)
+            else:
+                # Com a equipe, o cliente não recebe nada, mas a equipe precisa saber por que o
+                # arquivo anunciado no histórico não está na lista. Só guardada, nunca enviada.
+                nota = Mensagem(Autor.SISTEMA, nota_da_recusa(midia, recusa.motivo), self._agora())
+                await _fora(self._repositorio.registrar, conversa.id, nota)
+            return
+        log.info("Arquivo %s guardado na conversa %s.", arquivo.id, conversa.id)
+        # Ler e mudar a situação sob a trava: de vários arquivos que chegam juntos, só um vê
+        # "com_agente" e transfere. Vale dentro de um processo (o webhook roda num só).
+        async with self._trava_dos_arquivos:
+            atual = await _fora(self._repositorio.obter, conversa.id)
+            transferir = atual is not None and atual.situacao == Situacao.COM_AGENTE
+            if transferir:
+                await _fora(self._repositorio.mudar, conversa.id, Situacao.AGUARDANDO_HUMANO, 0)
+        if transferir:
+            log.info("Conversa %s transferida para a equipe.", conversa.id)
+            await self._dizer(conversa, Autor.SISTEMA, ARQUIVO_RECEBIDO)
+
     async def _transferir(self, conversa: Conversa, aviso: str) -> None:
         # Muda a situação antes de avisar: se o envio falhar, a equipe ainda vê o pedido.
         await _fora(self._repositorio.mudar, conversa.id, Situacao.AGUARDANDO_HUMANO, 0)
@@ -202,6 +271,15 @@ class Atendimento:
     def ver(self, id: str) -> tuple[Conversa, list[Mensagem]]:
         conversa = self._obter(id)
         return conversa, self._repositorio.mensagens(id)
+
+    def arquivos(self, id: str) -> list[Arquivo]:
+        self._obter(id)
+        return self._repositorio.arquivos(id)
+
+    def arquivo(self, id: str, arquivo_id: str) -> tuple[Arquivo, bytes] | None:
+        """None se o arquivo não existe ou é de outra conversa."""
+        self._obter(id)
+        return self._repositorio.arquivo(id, arquivo_id)
 
     async def responder_como_equipe(self, id: str, texto: str) -> Mensagem:
         """Alguém da equipe responde ao cliente. A partir daí o virtual fica calado."""

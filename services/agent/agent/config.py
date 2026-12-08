@@ -91,6 +91,10 @@ def ler_regras(ambiente: Mapping[str, str]) -> Regras:
         retencao_dias=_inteiro(ambiente, "RETENCAO_DIAS", padrao.retencao_dias, 1, 365),
         transferir_apos=_inteiro(ambiente, "TRANSFERIR_APOS", padrao.transferir_apos, 1, 10),
         limite_por_minuto=_inteiro(ambiente, "LIMITE_POR_MINUTO", padrao.limite_por_minuto, 1, 60),
+        arquivo_maximo_mb=_inteiro(ambiente, "ARQUIVO_MAXIMO_MB", padrao.arquivo_maximo_mb, 1, 100),
+        arquivos_por_conversa=_inteiro(
+            ambiente, "ARQUIVOS_POR_CONVERSA", padrao.arquivos_por_conversa, 1, 200
+        ),
         score_minimo=score_minimo,
     )
 
