@@ -8,13 +8,14 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from agent.atendente import SCORE_MINIMO, Buscar
+from agent.atendente import SCORE_MINIMO, Buscar, Ferramentas
 from agent.atendimento import Atendimento, Regras
 from agent.canal import Canal, CanalFalso, CanalWhatsApp
-from agent.cli import ErroDeUso, buscar_no_mcp, escolher_llm
+from agent.cli import ErroDeUso, buscar_no_mcp, escolher_llm, ferramentas_no_mcp
 from agent.conversas import Repositorio
 from agent.conversas_memoria import ConversasMemoria
 from agent.conversas_postgres import ConversasPostgres
@@ -66,8 +67,12 @@ def montar_atendimento(
     ambiente: Mapping[str, str] | None = None,
     buscar: Buscar | None = None,
     llm: LLM | None = None,
+    ferramentas: Ferramentas | None = None,
 ) -> Atendimento:
+    """Sem `buscar` nem `ferramentas`, os dois vêm do servidor MCP do ambiente."""
     ambiente = os.environ if ambiente is None else ambiente
+    if buscar is None and ferramentas is None:
+        ferramentas = ferramentas_no_mcp(ambiente)
     buscar = buscar or buscar_no_mcp(ambiente)
     return Atendimento(
         _repositorio(ambiente),
@@ -75,6 +80,7 @@ def montar_atendimento(
         buscar,
         llm or escolher_llm(),
         ler_regras(ambiente),
+        ferramentas=ferramentas,
     )
 
 
@@ -86,12 +92,23 @@ def ler_regras(ambiente: Mapping[str, str]) -> Regras:
         score_minimo = float(ambiente.get("SCORE_MINIMO") or SCORE_MINIMO)
     except ValueError:
         raise ErroDeUso("SCORE_MINIMO precisa ser um número.") from None
+    fuso = ambiente.get("NEGOCIO_FUSO") or padrao.fuso
+    try:
+        ZoneInfo(fuso)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ErroDeUso(
+            f"NEGOCIO_FUSO desconhecido: {fuso!r}. Exemplo: America/Sao_Paulo."
+        ) from None
     return Regras(
         negocio=negocio.strip()[:60],
         retencao_dias=_inteiro(ambiente, "RETENCAO_DIAS", padrao.retencao_dias, 1, 365),
         transferir_apos=_inteiro(ambiente, "TRANSFERIR_APOS", padrao.transferir_apos, 1, 10),
         limite_por_minuto=_inteiro(ambiente, "LIMITE_POR_MINUTO", padrao.limite_por_minuto, 1, 60),
         score_minimo=score_minimo,
+        confirmacao_minutos=_inteiro(
+            ambiente, "CONFIRMACAO_MINUTOS", padrao.confirmacao_minutos, 1, 60
+        ),
+        fuso=fuso,
     )
 
 

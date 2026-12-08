@@ -66,3 +66,36 @@ def test_regras_tem_padroes_e_limpam_o_nome_do_negocio():
 def test_regra_fora_do_intervalo_e_recusada(ambiente):
     with pytest.raises(ErroDeUso):
         ler_regras(ambiente)
+
+
+def test_confirmacao_e_fuso_tem_padrao_e_podem_mudar():
+    assert (ler_regras({}).confirmacao_minutos, ler_regras({}).fuso) == (10, "America/Sao_Paulo")
+
+    regras = ler_regras({"CONFIRMACAO_MINUTOS": "5", "NEGOCIO_FUSO": "America/Manaus"})
+
+    assert (regras.confirmacao_minutos, regras.fuso) == (5, "America/Manaus")
+
+
+@pytest.mark.parametrize(
+    "ambiente",
+    [
+        {"CONFIRMACAO_MINUTOS": "0"},
+        {"CONFIRMACAO_MINUTOS": "61"},
+        {"NEGOCIO_FUSO": "Marte/Base"},
+        {"NEGOCIO_FUSO": "../../etc/passwd"},
+    ],
+)
+def test_confirmacao_ou_fuso_invalido_impede_o_inicio(ambiente):
+    with pytest.raises(ErroDeUso):
+        ler_regras(ambiente)
+
+
+def test_atendimento_montado_pelo_ambiente_usa_as_ferramentas_do_mesmo_servidor_mcp():
+    from agent.config import montar_atendimento
+
+    ambiente = {"MCP_SERVER_URL": "http://mcp-server:8001/mcp", "MCP_SERVER_TOKEN": "t" * 40}
+    atendimento = montar_atendimento(ambiente)
+
+    assert atendimento._ferramentas is not None
+    # Quem passa a própria busca (testes, serviço) não ganha ferramentas sem pedir.
+    assert montar_atendimento(ambiente, buscar=lambda p, k: [])._ferramentas is None
