@@ -7,8 +7,18 @@ import logging
 import os
 from datetime import UTC, datetime, timedelta
 
+import anyio
 import pytest
-from agent.arquivos import ARQUIVO_RECEBIDO, MB, Arquivo, Midia, Motivo, texto_da_recusa
+from agent.arquivos import (
+    ARQUIVO_RECEBIDO,
+    MB,
+    Arquivo,
+    Gravacao,
+    Midia,
+    Motivo,
+    nota_da_recusa,
+    texto_da_recusa,
+)
 from agent.atendimento import DADOS_APAGADOS, SO_TEXTO, Atendimento, Regras
 from agent.canal import CanalFalso, Recebida
 from agent.conversas import Autor, Situacao
@@ -237,13 +247,12 @@ def test_repositorio_guarda_ate_o_limite_e_so_devolve_o_arquivo_da_propria_conve
     uma, _ = conversas.abrir("5511999990001", AGORA)
     outra, _ = conversas.abrir("5511999990002", AGORA)
 
-    assert conversas.guardar_arquivo(uma.id, _arquivo(1), b"um", 2) is True
-    assert conversas.guardar_arquivo(uma.id, _arquivo(2), b"do", 2) is True
-    assert conversas.guardar_arquivo(uma.id, _arquivo(3), b"tr", 2) is False
-    assert (
-        conversas.guardar_arquivo("00000000-0000-4000-8000-000000000999", _arquivo(4), b"", 2)
-        is False
-    )
+    inexistente = "00000000-0000-4000-8000-000000000999"
+    assert conversas.guardar_arquivo(uma.id, _arquivo(1), b"um", 2) == Gravacao.GUARDADO
+    assert conversas.guardar_arquivo(uma.id, _arquivo(2), b"do", 2) == Gravacao.GUARDADO
+    assert conversas.guardar_arquivo(uma.id, _arquivo(3), b"tr", 2) == Gravacao.CHEIA
+    assert conversas.guardar_arquivo(inexistente, _arquivo(4), b"", 2) == Gravacao.SEM_CONVERSA
+    assert conversas.guardar_arquivo("nao-e-uuid", _arquivo(5), b"", 2) == Gravacao.SEM_CONVERSA
 
     assert [a.id for a in conversas.arquivos(uma.id)] == [_arquivo(1).id, _arquivo(2).id]
     assert conversas.arquivo(uma.id, _arquivo(1).id) == (_arquivo(1), b"um")
@@ -302,6 +311,7 @@ async def test_equipe_ve_a_lista_e_baixa_o_arquivo_como_anexo(cenario):
     assert baixado.headers["content-disposition"] == 'attachment; filename="exame_X-Injetado_1.pdf"'
     assert baixado.headers["x-content-type-options"] == "nosniff"
     assert baixado.headers["cache-control"] == "no-store"
+    assert baixado.headers["content-security-policy"] == "default-src 'none'; sandbox"
     assert "x-injetado" not in baixado.headers
 
 
@@ -427,3 +437,93 @@ async def test_erro_inesperado_no_download_vira_recusa_educada(cenario, caplog):
 
     assert await cenario.arquivo(PDF, nome=NOME_SECRETO) == [_recusa(Motivo.FALHA)]
     assert "RuntimeError" in caplog.text and "fulana" not in caplog.text
+
+
+# --- Ajustes da revisão ---
+
+
+async def test_com_a_equipe_a_recusa_fica_registrada_para_a_equipe_sem_ir_ao_cliente(cenario):
+    await cenario.cliente("atendente")
+
+    assert await cenario.arquivo(b"<html>", "application/pdf", nome="Receita médica.pdf") == []
+
+    nota = nota_da_recusa(Midia("x", "application/pdf", "Receita médica.pdf", None), Motivo.TIPO)
+    assert cenario.guardadas()[-2:] == [
+        (Autor.CLIENTE, "(enviou um arquivo: Receita medica.pdf)"),
+        (Autor.SISTEMA, nota),
+    ]
+    assert "Receita medica.pdf" in nota and "tipo não aceito" in nota
+    assert cenario.arquivos() == []
+    assert cenario.conversa.situacao == Situacao.AGUARDANDO_HUMANO
+
+
+async def test_conversa_apagada_durante_o_download_nao_recebe_aviso(cenario):
+    class CanalQueApagaNoMeio(CanalFalso):
+        async def baixar(self, midia, maximo):
+            cenario.conversas.apagar(cenario.conversa.id)  # "apagar meus dados" chegou antes
+            return PDF
+
+    cenario.canal = cenario.atendimento._canal = CanalQueApagaNoMeio()
+    await cenario.cliente("Que horas abrem?")
+
+    assert await cenario.arquivo(PDF) == []
+    assert cenario.conversas.listar() == []
+
+
+async def test_varios_arquivos_ao_mesmo_tempo_confirmam_e_transferem_uma_vez(cenario):
+    comecaram = []
+    todos_comecaram = anyio.Event()
+
+    class CanalLento(CanalFalso):
+        async def baixar(self, midia, maximo):
+            comecaram.append(midia.id)
+            if len(comecaram) == 3:
+                todos_comecaram.set()
+            await todos_comecaram.wait()  # os três downloads terminam juntos
+            return await super().baixar(midia, maximo)
+
+    cenario.canal = cenario.atendimento._canal = CanalLento()
+    await cenario.cliente("Que horas abrem?")
+    cenario.canal.enviadas.clear()
+
+    async def enviar(numero):
+        cenario.canal.midias[f"m{numero}"] = PDF
+        midia = Midia(f"m{numero}", "application/pdf", f"{numero}.pdf", None)
+        await cenario.atendimento.receber(Recebida(f"wamid.junto.{numero}", TELEFONE, None, midia))
+
+    async with anyio.create_task_group() as grupo:
+        for numero in range(3):
+            grupo.start_soon(enviar, numero)
+
+    assert [texto for _, texto in cenario.canal.enviadas] == [ARQUIVO_RECEBIDO]
+    assert len(cenario.arquivos()) == 3
+    assert cenario.conversa.situacao == Situacao.AGUARDANDO_HUMANO
+
+
+async def test_conversa_cheia_nem_baixa_o_arquivo(cenario):
+    for _ in range(3):
+        await cenario.arquivo(PDF)
+    cenario.atendimento.devolver(cenario.conversa.id)
+    baixados = []
+
+    class CanalQueConta(CanalFalso):
+        async def baixar(self, midia, maximo):
+            baixados.append(midia.id)
+            return await super().baixar(midia, maximo)
+
+    cenario.canal = cenario.atendimento._canal = CanalQueConta()
+
+    assert await cenario.arquivo(PDF) == [_recusa(Motivo.QUANTIDADE)]
+    assert baixados == []
+
+
+async def test_nome_longo_sai_igual_na_lista_e_no_download(cenario):
+    await cenario.arquivo(PDF, nome="a" * 79 + " .resto do nome.pdf")
+    [arquivo] = cenario.arquivos()
+
+    baixado = _equipe(cenario.atendimento).get(
+        f"/conversas/{cenario.conversa.id}/arquivos/{arquivo.id}"
+    )
+
+    assert arquivo.nome == "a" * 79 + ".pdf"
+    assert baixado.headers["content-disposition"] == f'attachment; filename="{arquivo.nome}"'

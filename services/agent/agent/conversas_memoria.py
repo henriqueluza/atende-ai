@@ -5,7 +5,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime
 
-from agent.arquivos import Arquivo
+from agent.arquivos import Arquivo, Gravacao
 from agent.conversas import Conversa, Mensagem, Resumo, Situacao
 
 
@@ -82,13 +82,15 @@ class ConversasMemoria:
             self.apagar(id)
         return len(paradas)
 
-    def guardar_arquivo(self, id: str, arquivo: Arquivo, conteudo: bytes, maximo: int) -> bool:
+    def guardar_arquivo(self, id: str, arquivo: Arquivo, conteudo: bytes, maximo: int) -> Gravacao:
         with self._trava:
-            arquivos = self._arquivos.setdefault(id, []) if id in self._conversas else None
-            if arquivos is None or len(arquivos) >= maximo:
-                return False
+            if id not in self._conversas:
+                return Gravacao.SEM_CONVERSA
+            arquivos = self._arquivos.setdefault(id, [])
+            if len(arquivos) >= maximo:
+                return Gravacao.CHEIA
             arquivos.append((arquivo, conteudo))
-            return True
+            return Gravacao.GUARDADO
 
     def arquivos(self, id: str) -> list[Arquivo]:
         with self._trava:

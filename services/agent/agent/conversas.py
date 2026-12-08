@@ -9,7 +9,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
-from agent.arquivos import Arquivo
+from agent.arquivos import Arquivo, Gravacao
 from agent.llm import Fonte
 
 
@@ -82,8 +82,8 @@ class Repositorio(Protocol):
 
     # --- Arquivos enviados pelo cliente (ver agent/arquivos.py) ---
 
-    def guardar_arquivo(self, id: str, arquivo: Arquivo, conteudo: bytes, maximo: int) -> bool:
-        """Guarda junto da conversa. False se ela não existe ou já tem `maximo` arquivos."""
+    def guardar_arquivo(self, id: str, arquivo: Arquivo, conteudo: bytes, maximo: int) -> Gravacao:
+        """Guarda junto da conversa, se ela existe e ainda não tem `maximo` arquivos."""
 
     def arquivos(self, id: str) -> list[Arquivo]:
         """Os arquivos da conversa, sem o conteúdo, em ordem de chegada."""

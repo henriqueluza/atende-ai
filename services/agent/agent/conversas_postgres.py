@@ -8,7 +8,7 @@ from datetime import datetime
 
 import psycopg
 
-from agent.arquivos import TIPOS_ACEITOS, Arquivo
+from agent.arquivos import TIPOS_ACEITOS, Arquivo, Gravacao
 from agent.conversas import (
     Autor,
     Conversa,
@@ -214,18 +214,20 @@ class ConversasPostgres:
                 "DELETE FROM conversas WHERE atualizada_em < %s", (antes_de,)
             ).rowcount
 
-    def guardar_arquivo(self, id: str, arquivo: Arquivo, conteudo: bytes, maximo: int) -> bool:
-        if not _e_uuid(id) or arquivo.tipo not in TIPOS_ACEITOS:
-            return False
+    def guardar_arquivo(self, id: str, arquivo: Arquivo, conteudo: bytes, maximo: int) -> Gravacao:
+        if arquivo.tipo not in TIPOS_ACEITOS:  # quem chama já conferiu; aqui é só defesa
+            raise ValueError("tipo de arquivo não aceito")
+        if not _e_uuid(id):
+            return Gravacao.SEM_CONVERSA
         with self._conexao() as conexao:
             # Trava a conversa até o fim da transação: dois arquivos chegando ao mesmo tempo
             # não passam juntos do limite, e a conversa não some no meio.
             trava = "SELECT 1 FROM conversas WHERE id = %s FOR UPDATE"
             if conexao.execute(trava, (id,)).fetchone() is None:
-                return False
+                return Gravacao.SEM_CONVERSA
             contagem = "SELECT count(*) FROM arquivos_da_conversa WHERE conversa_id = %s"
             if conexao.execute(contagem, (id,)).fetchone()[0] >= maximo:
-                return False
+                return Gravacao.CHEIA
             conexao.execute(
                 _GUARDAR_ARQUIVO,
                 (
@@ -238,7 +240,7 @@ class ConversasPostgres:
                     arquivo.criado_em,
                 ),
             )
-        return True
+        return Gravacao.GUARDADO
 
     def arquivos(self, id: str) -> list[Arquivo]:
         if not _e_uuid(id):

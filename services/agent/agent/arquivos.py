@@ -24,6 +24,9 @@ import httpx
 from anyio import to_thread
 
 log = logging.getLogger("agent")
+# O httpx registra em INFO o endereço de cada pedido, e o endereço de download da Meta traz
+# identificadores do arquivo. Fica em WARNING mesmo que alguém ligue INFO para tudo.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 MB = 1024 * 1024
 
@@ -54,6 +57,15 @@ class Motivo(StrEnum):
     TAMANHO = "tamanho"
     QUANTIDADE = "quantidade"  # a conversa já tem o máximo de arquivos
     FALHA = "falha"  # não deu para baixar
+    SEM_CONVERSA = "sem_conversa"  # a conversa foi apagada no meio: ninguém a quem responder
+
+
+class Gravacao(StrEnum):
+    """O que aconteceu ao guardar um arquivo no repositório."""
+
+    GUARDADO = "guardado"
+    CHEIA = "cheia"  # a conversa já tem o máximo de arquivos
+    SEM_CONVERSA = "sem_conversa"  # a conversa não existe (apagada durante o download)
 
 
 class ArquivoRecusado(Exception):
@@ -102,6 +114,25 @@ def texto_da_recusa(motivo: Motivo, maximo_mb: int, por_conversa: int) -> str:
     else:
         inicio = "Não consegui receber esse arquivo."
     return f"{inicio} {aceitos} Se preferir, escreva sua dúvida."
+
+
+# O que fica no histórico, só para a equipe, quando o arquivo é recusado com a conversa já na
+# equipe. O cliente não recebe nada (o virtual fica calado).
+_RECUSA_PARA_A_EQUIPE = {
+    Motivo.TIPO: "tipo não aceito, ou o conteúdo não é do tipo declarado",
+    Motivo.TAMANHO: "acima do tamanho máximo",
+    Motivo.QUANTIDADE: "a conversa já tem o máximo de arquivos",
+    Motivo.FALHA: "falha ao baixar do WhatsApp",
+}
+
+
+def nota_da_recusa(midia: Midia, motivo: Motivo) -> str:
+    """Nota para a equipe: o nome saneado e o motivo. Não é enviada ao cliente."""
+    nome = nome_seguro(midia.nome, midia.tipo)
+    return (
+        f"(nota para a equipe, não enviada ao cliente) O arquivo {nome} não foi guardado: "
+        f"{_RECUSA_PARA_A_EQUIPE.get(motivo, 'recusado')}."
+    )
 
 
 def descrever(midia: Midia) -> str:
@@ -167,7 +198,9 @@ def nome_seguro(nome: str | None, tipo: str) -> str:
     limpo = re.sub(r"[ _]{2,}", "_", limpo).strip(" ._-")
     # A extensão que o cliente deu é trocada pela do tipo conferido.
     raiz = limpo.rsplit(".", 1)[0] if "." in limpo else limpo
-    raiz = raiz.strip(" ._-")[:80] or ("imagem" if tipo.startswith("image/") else "documento")
+    # O corte pode deixar ponto, espaço ou sublinhado no fim: tira de novo depois de cortar.
+    raiz = raiz.strip(" ._-")[:80].strip(" ._-")
+    raiz = raiz or ("imagem" if tipo.startswith("image/") else "documento")
     return raiz + extensao
 
 
@@ -195,7 +228,9 @@ class Baixador(Protocol):
 class GuardaDeArquivos(Protocol):
     def arquivos(self, id: str) -> list[Arquivo]: ...
 
-    def guardar_arquivo(self, id: str, arquivo: Arquivo, conteudo: bytes, maximo: int) -> bool: ...
+    def guardar_arquivo(
+        self, id: str, arquivo: Arquivo, conteudo: bytes, maximo: int
+    ) -> Gravacao: ...
 
 
 async def receber_arquivo(
@@ -225,7 +260,9 @@ async def receber_arquivo(
     guardou = await to_thread.run_sync(
         repositorio.guardar_arquivo, conversa_id, arquivo, conteudo, por_conversa
     )
-    if not guardou:
+    if guardou == Gravacao.SEM_CONVERSA:
+        raise ArquivoRecusado(Motivo.SEM_CONVERSA)
+    if guardou != Gravacao.GUARDADO:
         raise ArquivoRecusado(Motivo.QUANTIDADE)
     return arquivo
 
@@ -245,16 +282,17 @@ def endereco_permitido(endereco: Any) -> httpx.URL | None:
     texto = str(endereco)
     if not 0 < len(texto) <= 2048 or any(ord(letra) < 33 or letra == "\\" for letra in texto):
         return None
+    # Tudo dentro do try: ler o domínio também pode falhar (IDNA inválido, por exemplo).
     try:
         url = httpx.URL(texto)
-    except httpx.InvalidURL:
-        return None
-    if (
-        url.scheme != "https"
-        or url.userinfo
-        or url.port not in (None, 443)
-        or url.host not in DOMINIOS_DE_DOWNLOAD
-    ):
+        if (
+            url.scheme != "https"
+            or url.userinfo
+            or url.port not in (None, 443)
+            or url.host not in DOMINIOS_DE_DOWNLOAD
+        ):
+            return None
+    except (httpx.InvalidURL, ValueError):
         return None
     return url
 

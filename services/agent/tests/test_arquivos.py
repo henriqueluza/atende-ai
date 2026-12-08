@@ -4,6 +4,7 @@ O download é o ponto delicado: o endereço vem de uma resposta externa e o pedi
 do WhatsApp. Os testes conferem que endereço fora da lista é recusado sem nenhum pedido.
 """
 
+import logging
 import secrets
 
 import httpx
@@ -213,6 +214,7 @@ async def test_baixa_em_duas_etapas_com_o_token_so_nos_dominios_da_meta():
         "file:///etc/passwd",
         "https://lookaside.fbsbx.com\\@atacante.example/",
         "https://lookaside.fbsbx.com/\r\nHost: atacante.example",
+        "https://xn--lookaside-.fbsbx.com/",
         "",
         None,
         123,
@@ -285,7 +287,14 @@ async def test_tamanho_declarado_mentiroso_e_cortado_durante_o_download():
 
 @pytest.mark.anyio
 async def test_content_length_acima_do_limite_e_recusado_antes_de_ler():
-    meta = Meta(tamanho=10, extra={DOWNLOAD: httpx.Response(200, content=bytes(5000))})
+    async def corpo_que_nao_pode_ser_lido():
+        raise AssertionError("o corpo não deveria ser lido")
+        yield b""  # pragma: no cover (faz desta função um gerador)
+
+    grande = httpx.Response(
+        200, headers={"content-length": "5000"}, content=corpo_que_nao_pode_ser_lido()
+    )
+    meta = Meta(tamanho=10, extra={DOWNLOAD: grande})
 
     with pytest.raises(ArquivoRecusado) as recusa:
         await meta.baixar(maximo=4096)
@@ -349,3 +358,24 @@ async def test_canal_do_whatsapp_baixa_pela_meta():
     canal = CanalWhatsApp(NUMERO_ID, meta.token, cliente)
 
     assert await canal.baixar(Midia(MIDIA_ID, "application/pdf", None, None), MB) == PDF
+
+
+@pytest.mark.anyio
+async def test_endereco_de_download_nao_vai_ao_log_mesmo_com_info_ligado(caplog):
+    caplog.set_level(logging.INFO)
+    meta = Meta()
+
+    assert await meta.baixar() == PDF
+
+    assert "mid=" not in caplog.text and "lookaside" not in caplog.text
+    assert logging.getLogger("httpx").getEffectiveLevel() == logging.WARNING
+
+
+@pytest.mark.parametrize(
+    "nome", ["x" * 79 + ".resto.pdf", "x" * 79 + " resto.pdf", "x" * 79 + "_resto.pdf"]
+)
+def test_nome_cortado_nao_termina_em_ponto_espaco_ou_sublinhado(nome):
+    saneado = nome_seguro(nome, "application/pdf")
+
+    assert saneado == "x" * 79 + ".pdf"
+    assert nome_seguro(saneado, "application/pdf") == saneado  # sanear de novo não muda
