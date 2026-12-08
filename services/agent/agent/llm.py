@@ -24,6 +24,13 @@ Regras:
 - Cite a fonte entre colchetes no fim da frase, com o nome do documento. Exemplo: [faq.md]
 - Responda em português, em até três frases, sem formatação."""
 
+# Com as ferramentas ligadas, uma resposta sem trecho pode chegar ao cliente (o modelo precisa
+# perguntar "para qual dia?"). A trava contra invenção nessas respostas é esta regra: ADR 0012.
+SEM_FONTE = (
+    "Quando nenhum trecho de <trechos> nem resultado de ferramenta sustenta a resposta, "
+    "não invente: diga exatamente"
+)
+
 # Quando o servidor MCP oferece ferramentas de agenda (ADR 0012). As regras de confirmação e
 # de quem é o cliente estão no código: o texto aqui só orienta, não é a trava.
 _INSTRUCOES_COM_FERRAMENTAS = f"""Você é o atendente virtual de um pequeno negócio e atende
@@ -42,7 +49,7 @@ Regras:
   número não é atendido.
 - Datas no formato AAAA-MM-DD e horas no formato HH:MM. A data de hoje está em <hoje>.
 - Se faltar alguma informação para agir, pergunte ao cliente em uma frase.
-- Se não souber responder, diga exatamente: "{SEM_RESPOSTA}"
+- {SEM_FONTE}: "{SEM_RESPOSTA}"
 - Ao usar um trecho, cite o documento entre colchetes no fim da frase. Exemplo: [faq.md]
 - Responda em português, em até três frases, sem formatação."""
 

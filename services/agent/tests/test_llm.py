@@ -252,3 +252,15 @@ def test_llm_falso_aguenta_resultado_fora_do_formato(ferramenta, resultado):
     decisao = LLMFalso().decidir("cancelar", [], [], [], passos, HOJE)
 
     assert isinstance(decisao, Responder)
+
+
+def test_com_ferramentas_a_instrucao_manda_dizer_que_nao_encontrou_sem_trecho_nem_resultado():
+    from agent.llm import SEM_FONTE
+
+    cliente = ClienteFalso(_resposta("Para qual dia?"))
+
+    LLMClaude(cliente=cliente).decidir("Quero agendar", [], [], [AGENDAR], [], HOJE)
+
+    instrucao = cliente.pedidos[0]["system"]
+    assert "nenhum trecho de <trechos> nem resultado de ferramenta sustenta a resposta" in SEM_FONTE
+    assert f'{SEM_FONTE}: "{SEM_RESPOSTA}"' in instrucao
