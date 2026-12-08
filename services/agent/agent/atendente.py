@@ -40,6 +40,10 @@ class ErroDeBusca(Exception):
     """O servidor MCP não conseguiu buscar. A mensagem já é própria para mostrar à pessoa."""
 
 
+class ResultadoDesconhecido(ErroDeBusca):
+    """O pedido saiu daqui, mas a resposta se perdeu: a ação pode ter acontecido ou não."""
+
+
 class ErroDeFerramenta(Exception):
     """A ferramenta recusou o pedido. A mensagem é a frase do servidor, própria para o cliente."""
 
@@ -48,14 +52,23 @@ class ErroDeFerramenta(Exception):
 # lê esta. O detalhe fica no log do servidor MCP.
 FALHA_DA_FERRAMENTA = "Não consegui concluir esse pedido agora. Tente de novo em instantes."
 
+# Segundos esperando a resposta. A busca usa o mesmo do cliente MCP; uma ação espera pouco,
+# porque o cliente está do outro lado aguardando e um resultado desconhecido vai para a equipe.
+LEITURA_PADRAO = 300
+LEITURA_DA_ACAO = 30
+
 
 class Ferramentas(Protocol):
     """As ferramentas do servidor MCP, além da busca. Ver ADR 0012."""
 
     async def listar(self) -> list[Ferramenta]: ...
 
-    async def chamar(self, nome: str, argumentos: dict) -> dict:
-        """Devolve o resultado estruturado. Recusa vira ErroDeFerramenta; rede, ErroDeBusca."""
+    async def chamar(self, nome: str, argumentos: dict, leitura: float = LEITURA_PADRAO) -> dict:
+        """Devolve o resultado estruturado. Recusa vira ErroDeFerramenta; rede, ErroDeBusca.
+
+        Quando o pedido já saiu e a resposta se perdeu (demora, conexão caída, resposta fora
+        do contrato), o erro é ResultadoDesconhecido.
+        """
 
 
 @dataclass(frozen=True)
@@ -102,7 +115,9 @@ async def _relevantes(pergunta: str, buscar: Buscar, k: int, score_minimo: float
 
 
 @asynccontextmanager
-async def _conectar(servidor, token: str | None) -> AsyncIterator[Client]:
+async def _conectar(
+    servidor, token: str | None, leitura: float = LEITURA_PADRAO
+) -> AsyncIterator[Client]:
     """Abre o cliente MCP. Para um endereço, cada pedido leva o token que o servidor exige."""
     if not isinstance(servidor, str) or token is None:
         async with Client(servidor) as cliente:
@@ -110,7 +125,7 @@ async def _conectar(servidor, token: str | None) -> AsyncIterator[Client]:
         return
     # Os mesmos tempos de espera que o cliente MCP usa quando monta o HTTP sozinho. Ele só
     # segue redirecionamento dentro do mesmo endereço, então o token não vai para outro lugar.
-    espera = httpx2.Timeout(30, read=300)
+    espera = httpx2.Timeout(30, read=leitura)
     autorizacao = {"Authorization": f"Bearer {token}"}
     async with httpx2.AsyncClient(headers=autorizacao, timeout=espera) as http:
         async with Client(streamable_http_client(servidor, http_client=http)) as cliente:
@@ -164,12 +179,20 @@ class _FerramentasPorMcp:
             for item in lista.tools
         ]
 
-    async def chamar(self, nome: str, argumentos: dict) -> dict:
+    async def chamar(self, nome: str, argumentos: dict, leitura: float = LEITURA_PADRAO) -> dict:
+        enviado, resultado = False, None
         try:
-            async with _conectar(self._servidor, self._token) as cliente:
+            async with _conectar(self._servidor, self._token, leitura) as cliente:
+                enviado = True  # daqui em diante o servidor pode ter recebido o pedido
                 resultado = await cliente.call_tool(nome, argumentos)
         except Exception as erro:
-            raise _fora_do_ar(erro, self._token) from erro
+            if resultado is None:  # com o resultado em mãos, falha ao fechar não importa
+                if enviado and not _nao_conectou(erro):
+                    log.error("Sem resposta de %s depois do envio: %s", nome, type(erro).__name__)
+                    raise ResultadoDesconhecido(
+                        "O servidor MCP não respondeu a tempo. O pedido pode ter sido feito."
+                    ) from erro
+                raise _fora_do_ar(erro, self._token) from erro
         if resultado.is_error:
             texto = " ".join(b.text for b in resultado.content if hasattr(b, "text"))
             frase = _frase_do_servidor(nome, texto)
@@ -184,8 +207,25 @@ class _FerramentasPorMcp:
             except (IndexError, AttributeError, ValueError):
                 estruturado = None
         if not isinstance(estruturado, dict):
-            raise ErroDeBusca("O servidor MCP respondeu fora do contrato.")
+            # O servidor recebeu e respondeu: se era uma ação, ela pode ter acontecido.
+            raise ResultadoDesconhecido("O servidor MCP respondeu fora do contrato.")
         return estruturado
+
+
+def _nao_conectou(erro: BaseException) -> bool:
+    """A falha foi ao abrir a conexão, então o pedido não chegou ao servidor."""
+    vistos: set[int] = set()
+    pendentes = [erro]
+    while pendentes:
+        atual = pendentes.pop()
+        if atual is None or id(atual) in vistos:
+            continue
+        vistos.add(id(atual))
+        if isinstance(atual, httpx2.ConnectError | httpx2.ConnectTimeout):
+            return True
+        pendentes += [atual.__cause__, atual.__context__]
+        pendentes += list(getattr(atual, "exceptions", ()))  # ExceptionGroup do anyio
+    return False
 
 
 def _frase_do_servidor(nome: str, texto: str) -> str | None:

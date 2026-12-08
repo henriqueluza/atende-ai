@@ -191,3 +191,55 @@ async def test_servidor_fora_do_ar_vira_erro_de_busca_ao_listar_e_ao_chamar():
         await ferramentas.listar()
     with pytest.raises(ErroDeBusca, match="servidor MCP"):
         await ferramentas.chamar("consultar_horarios", {"servico": "corte", "dia": "x"})
+
+
+async def test_acao_espera_pouco_pela_resposta_e_a_busca_continua_esperando_o_mesmo(monkeypatch):
+    import agent.atendente as atendente
+
+    leituras = []
+    original = atendente.httpx2.Timeout
+
+    def anotar(*argumentos, **nomeados):
+        leituras.append(nomeados.get("read"))
+        return original(*argumentos, **nomeados)
+
+    monkeypatch.setattr(atendente.httpx2, "Timeout", anotar)
+    fora = "http://127.0.0.1:9/mcp"
+    with pytest.raises(ErroDeBusca):
+        await atendente.busca_por_mcp(fora, "t" * 40)("?", 3)
+    with pytest.raises(ErroDeBusca):
+        await atendente.ferramentas_por_mcp(fora, "t" * 40).chamar(
+            "agendar", {}, atendente.LEITURA_DA_ACAO
+        )
+
+    assert leituras == [300, 30]
+
+
+def test_falha_ao_abrir_a_conexao_e_reconhecida_mesmo_dentro_de_um_grupo():
+    import httpx2
+    from agent.atendente import _nao_conectou
+
+    conexao = httpx2.ConnectError("recusada")
+    try:
+        try:
+            raise conexao
+        except httpx2.ConnectError as erro:
+            raise RuntimeError("o cliente MCP embrulhou") from erro
+    except RuntimeError as embrulhado:
+        grupo = ExceptionGroup("tarefas", [ValueError("outra"), embrulhado])
+
+    assert _nao_conectou(grupo)
+    assert not _nao_conectou(ExceptionGroup("tarefas", [httpx2.ReadTimeout("demorou")]))
+
+
+async def test_resposta_fora_do_contrato_e_resultado_desconhecido():
+    from agent.atendente import ResultadoDesconhecido, ferramentas_por_mcp
+
+    servidor = MCPServer("simulado")
+
+    @servidor.tool(structured_output=False)
+    async def agendar(cliente: str) -> str:
+        return "marcado, acho"  # texto solto, sem o objeto do contrato
+
+    with pytest.raises(ResultadoDesconhecido):
+        await ferramentas_por_mcp(servidor).chamar("agendar", {"cliente": "c"})

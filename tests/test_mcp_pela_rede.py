@@ -87,3 +87,42 @@ async def test_as_ferramentas_saem_pelo_mesmo_cliente_com_o_token(mcp_no_ar, tok
     assert "buscar_conhecimento" in {ferramenta.nome for ferramenta in listadas}
     with pytest.raises(ErroDeBusca, match="MCP_SERVER_TOKEN"):
         await ferramentas_no_mcp({**ambiente, "MCP_SERVER_TOKEN": "t" * 40}).listar()
+
+
+async def test_acao_sem_resposta_a_tempo_e_resultado_desconhecido_e_fora_do_ar_nao_e():
+    """Separa "o pedido não saiu daqui" de "saiu e a resposta se perdeu" (ADR 0012)."""
+    import anyio
+    from agent.atendente import ResultadoDesconhecido, ferramentas_por_mcp
+    from mcp.server.mcpserver import MCPServer
+
+    servidor = MCPServer("lento")
+    recebidas = []
+
+    @servidor.tool()
+    async def agendar(cliente: str) -> dict:
+        recebidas.append(cliente)
+        await anyio.sleep(2)  # o pedido chegou e a ação aconteceu, mas a resposta demora
+        return {"agendamento": {"id": "a-1"}}
+
+    app = servidor.streamable_http_app(stateless_http=True, json_response=True)
+    no_ar = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
+    fio = threading.Thread(target=no_ar.run, daemon=True)
+    fio.start()
+    limite = time.monotonic() + 10
+    while not no_ar.started:
+        assert time.monotonic() < limite, "o servidor não subiu"
+        time.sleep(0.01)
+    porta = no_ar.servers[0].sockets[0].getsockname()[1]
+    try:
+        lento = ferramentas_por_mcp(f"http://127.0.0.1:{porta}/mcp", "t" * 40)
+        with pytest.raises(ResultadoDesconhecido):
+            await lento.chamar("agendar", {"cliente": "c"}, leitura=0.3)
+        assert recebidas == ["c"]
+
+        fora = ferramentas_por_mcp("http://127.0.0.1:9/mcp", "t" * 40)
+        with pytest.raises(ErroDeBusca) as erro:
+            await fora.chamar("agendar", {"cliente": "c"}, leitura=0.3)
+        assert not isinstance(erro.value, ResultadoDesconhecido)
+    finally:
+        no_ar.should_exit = True
+        fio.join(timeout=10)
