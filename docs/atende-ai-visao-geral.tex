@@ -1,0 +1,253 @@
+% Visão geral do projeto atende-ai.
+% Compilar: tectonic docs/atende-ai-visao-geral.tex   (ou xelatex/lualatex)
+\documentclass[10pt,a4paper]{article}
+
+\usepackage{fontspec}            % Latin Modern por padrão
+\usepackage{polyglossia}
+\setdefaultlanguage{portuguese}
+\usepackage[a4paper,margin=2cm,bottom=2.4cm]{geometry}
+\usepackage[table]{xcolor}
+\usepackage{microtype}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\usepackage{tabularx,booktabs}
+\usepackage{enumitem}
+\usepackage{tcolorbox}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+
+% Só preto, branco e cinza neutro.
+\definecolor{ink}{gray}{0}
+\definecolor{muted}{gray}{0.38}
+\definecolor{accent}{gray}{0}
+\definecolor{accentsoft}{gray}{0.92}
+\definecolor{warn}{gray}{0}
+\definecolor{warnsoft}{gray}{0.9}
+\definecolor{datasoft}{gray}{0.95}
+\definecolor{rule}{gray}{0.78}
+\definecolor{panel}{gray}{0.96}
+
+\color{ink}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+\linespread{1.08}
+
+\titleformat{\section}{\Large\bfseries\color{accent}}{\thesection.}{0.5em}{}
+\titlespacing*{\section}{0pt}{1.4em}{0.5em}
+\titleformat{\subsection}{\normalsize\bfseries}{}{0em}{}
+\titlespacing*{\subsection}{0pt}{0.9em}{0.2em}
+
+\setlist[itemize]{leftmargin=1.2em,itemsep=0.25em,topsep=0.2em,label={\color{accent}\textbullet}}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\renewcommand{\footrulewidth}{0.4pt}
+\renewcommand{\footrule}{{\color{rule}\hrule width\headwidth height\footrulewidth}}
+\fancyfoot[L]{\footnotesize\color{muted}atende-ai · visão geral do projeto · dezembro de 2026}
+\fancyfoot[R]{\footnotesize\color{muted}\thepage}
+
+\newcommand{\cod}[1]{\texttt{\small #1}}
+\newcommand{\nota}[1]{{\small\color{muted}#1}}
+
+% Caixa com régua à esquerda
+\newtcolorbox{bloco}[3]{colback=#1,colframe=#2,boxrule=0pt,leftrule=3pt,arc=0pt,
+  left=8pt,right=8pt,top=6pt,bottom=6pt,before skip=0.4em,after skip=0.7em,
+  fonttitle=\bfseries,coltitle=ink,colbacktitle=#1,title={#3},toptitle=4pt,bottomtitle=0pt}
+
+\begin{document}
+
+% ------------------------------------------------------------ título
+{\fontsize{26}{30}\selectfont\bfseries atende-ai\par}
+\vspace{0.2em}
+{\large\color{muted} Plataforma de conhecimento e atendimento com IA para pequenos negócios\par}
+\vspace{0.6em}
+{\color{accent}\rule{\textwidth}{1.2pt}}
+
+% ------------------------------------------------------------ 1
+\section{O que é o projeto}
+
+Um atendente virtual no WhatsApp para pequenos negócios. Ele \textbf{responde só com base nos
+documentos do negócio}, citando a fonte, \textbf{marca horários e gera cobranças Pix} depois do ``sim''
+do cliente e passa a conversa para a equipe quando não sabe responder. Roda com \cod{docker compose} e
+funciona sem chave de API: cada serviço externo tem uma versão falsa como padrão.
+
+% ------------------------------------------------------------ 2
+\section{As duas metades}
+
+As metades só se falam por um \textbf{contrato MCP}; o agente nunca acessa o banco de documentos.
+
+\vspace{0.2em}
+\noindent
+\begin{minipage}[t]{0.488\textwidth}
+\begin{tcolorbox}[colback=accentsoft,colframe=accent,boxrule=0pt,toprule=2.5pt,arc=0pt,
+  left=7pt,right=7pt,top=6pt,bottom=6pt,equal height group=metades]
+\textbf{1 · Núcleo de conhecimento}\par\smallskip
+\small Recebe documentos (texto, PDF, imagem), extrai o texto, indexa e responde buscas (RAG).
+Cada documento é \textbf{público} ou \textbf{interno}.
+\end{tcolorbox}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.488\textwidth}
+\begin{tcolorbox}[colback=panel,colframe=ink,boxrule=0pt,toprule=2.5pt,arc=0pt,
+  left=7pt,right=7pt,top=6pt,bottom=6pt,equal height group=metades]
+\textbf{2 · Agente de atendimento}\par\smallskip
+\small Conversa pelo WhatsApp, consulta o núcleo via MCP, executa ações (agenda, cobrança) e
+transfere para humano.
+\end{tcolorbox}
+\end{minipage}
+
+\textbf{Regra de ouro:} conteúdo \emph{interno} nunca chega ao cliente. Quatro travas independentes,
+todas testadas, garantem isso.
+
+% ------------------------------------------------------------ 3
+\section{As quatro etapas}
+
+\begin{description}[style=nextline,leftmargin=1.2em,itemsep=0.45em,font=\normalfont\bfseries]
+  \item[Etapa 1 · Esqueleto e contrato MCP]
+    Documento indexado e respondido no terminal, com fonte. \nota{Concluída.}
+  \item[Etapa 2 · Núcleo de conhecimento]
+    PDF, OCR, busca híbrida, avaliação no CI e app de desktop. \nota{Concluída.}
+  \item[Etapa 3 · Agente no WhatsApp]
+    WhatsApp, histórico, transferência para humano e LGPD. \nota{Feita com canal falso.}
+  \item[Etapa 4 · Ações pela conversa]
+    Agenda e Pix via MCP, arquivos enviados pelo cliente. \nota{Feita com provedores falsos.}
+\end{description}
+
+% ------------------------------------------------------------ 4
+\newpage
+\section{Arquitetura}
+
+Em destaque (fundo cinza e borda grossa), o contrato MCP, a fronteira entre as duas metades.
+
+\begin{center}
+\resizebox{0.86\textwidth}{!}{%
+\begin{tikzpicture}[x=1pt,y=1pt,
+  caixa/.style={draw=ink,fill=white,rounded corners=4pt,line width=0.6pt,
+    minimum height=34pt,align=center,inner sep=2pt,font=\small},
+  pessoa/.style={caixa,fill=white,rounded corners=12pt},
+  contrato/.style={caixa,fill=accentsoft,line width=1.4pt},
+  dados/.style={caixa,fill=datasoft,double,double distance=1pt},
+  seta/.style={-{Stealth[length=5pt]},line width=0.6pt,draw=ink},
+  dupla/.style={{Stealth[length=5pt]}-{Stealth[length=5pt]},line width=0.6pt,draw=ink},
+  rot/.style={font=\scriptsize\itshape,fill=white,inner sep=1.2pt}]
+
+  \newcommand{\cx}[2]{\textbf{#1}\\[-2pt]{\scriptsize\color{muted}#2}}
+
+  % região do docker compose
+  \fill[panel,rounded corners=8pt] (2,2) rectangle (478,238);
+  \draw[rule,dashed,rounded corners=8pt] (2,2) rectangle (478,238);
+  \node[anchor=west,font=\scriptsize\itshape,text=muted] at (6,232) {docker compose};
+
+  % pessoas
+  \node[pessoa,minimum width=130pt] (cliente) at (75,331)  {\cx{Cliente}{no WhatsApp}};
+  \node[pessoa,minimum width=130pt] (equipe)  at (240,331) {\cx{Equipe do negócio}{administra e atende}};
+  \node[pessoa,minimum width=130pt] (dev)     at (405,331) {\cx{Desenvolvedor}{no terminal}};
+
+  % fora do docker
+  \node[caixa,minimum width=130pt] (meta) at (75,273)  {\cx{Cloud API da Meta}{WhatsApp oficial}};
+  \node[caixa,minimum width=130pt] (app)  at (240,273) {\cx{App de desktop}{Electron + React}};
+  \node[caixa,minimum width=130pt] (cli)  at (405,273) {\cx{agent CLI}{ingest · ask · conversar · avaliar}};
+
+  % linha 3
+  \node[caixa,minimum width=125pt] (wa)    at (72.5,189)  {\cx{whatsapp}{webhook assinado}};
+  \node[caixa,minimum width=125pt] (agent) at (227.5,189) {\cx{agent}{/perguntas · /conversas}};
+  \node[caixa,minimum width=130pt] (core)  at (405,189)   {\cx{core-api}{documentos · busca · avaliação}};
+
+  % linha 4
+  \node[caixa,minimum width=125pt]    (llm)  at (72.5,119)  {\cx{LLM}{falso (padrão) ou Claude}};
+  \node[contrato,minimum width=145pt] (mcp)  at (237.5,119) {\cx{mcp-server}{busca · agenda · cobrança}};
+  \node[caixa,minimum width=108pt,minimum height=30pt] (fila) at (416,119) {\cx{fila de ingestão}{PDF · OCR · embeddings}};
+
+  % dados
+  \node[dados,minimum width=220pt] (agenda) at (120,33) {\cx{Postgres, esquema agenda}{agendamentos · cobranças (papel mcp\_agenda)}};
+  \node[dados,minimum width=220pt] (pg)     at (360,33) {\cx{Postgres + pgvector}{documentos · trechos · conversas · mensagens}};
+
+  % pessoas -> entradas
+  \draw[dupla] (75,314) -- (75,290);
+  \draw[seta]  (240,314) -- (240,290);
+  \draw[seta]  (405,314) -- (405,290);
+
+  % entradas -> serviços
+  \draw[dupla] (75,256) -- node[rot,pos=0.7] {mensagem / resposta} (75,206);
+  \draw[seta]  (215,256) -- node[rot,pos=0.7] {testar, assumir conversas} (215,206);
+  \draw[seta]  (290,256) -- node[rot,pos=0.45,left=2pt,fill=none] {administra} (365,206);
+  \draw[seta]  (440,256) -- node[rot,pos=0.7] {ingest, avaliar} (440,206);
+  \draw[seta,draw=muted] (350,256) -- (300,136);
+
+  % agente -> LLM e mcp
+  \draw[seta] (60,172) -- (60,136);
+  \draw[seta] (120,172) -- (185,136);
+  \draw[seta] (180,172) -- (120,136);
+  \draw[seta] (260,172) -- node[rot,pos=0.5] {contrato MCP} (260,136);
+
+  % mcp -> core, agenda
+  \draw[seta] (310,126) -- node[rot,pos=0.55,right=5pt,fill=none] {só público} (345,172);
+  \draw[seta] (200,102) -- (200,50);
+
+  % core -> fila -> pg
+  \draw[seta,dashed] (416,172) -- (416,134);
+  \draw[seta] (416,104) -- (416,50);
+  \draw[seta] (352,172) -- (352,50);
+\end{tikzpicture}%
+}
+\end{center}
+
+\nota{Linha cinza: a CLI falando com o mcp-server como faria um cliente.}
+
+\begin{itemize}
+  \item \textbf{Pergunta:} webhook $\to$ mcp-server $\to$ core-api (só público) $\to$ o LLM redige com os
+    trechos encontrados.
+  \item \textbf{Ação:} o modelo só propõe; o código pede o ``sim'' e então chama o mcp-server. O valor
+    vem do catálogo.
+  \item \textbf{Pagamento:} a cobrança só vira ``paga'' por notificação assinada do provedor.
+  \item \textbf{Ingestão:} PDF e imagem passam por uma fila; texto é indexado na hora.
+\end{itemize}
+
+% ------------------------------------------------------------ 5
+\newpage
+\section{As partes principais}
+
+\begin{description}[style=nextline,leftmargin=1.2em,itemsep=0.45em,font=\normalfont\bfseries\ttfamily]
+  \item[services/core-api] Acervo: envio de documentos, extração (PDF e OCR), trechos, embeddings e busca híbrida.
+  \item[services/mcp-server] Ferramentas do atendente: busca, agenda e cobrança Pix.
+  \item[services/agent] O atendente: CLI, serviço HTTP da equipe e webhook do WhatsApp.
+  \item[apps/desktop] App da equipe (Electron): acervo, teste do atendente e conversas.
+  \item[ml/avaliacao] Mede a busca e as travas das ações; reprova o PR se piorar.
+  \item[infra, tests, docs] Docker e tokens, testes de integração, ADRs e LGPD.
+\end{description}
+
+% ------------------------------------------------------------ 6
+\section{O que ficou faltando}
+
+\begin{bloco}{warnsoft}{warn}{Provedores reais}
+\small
+\begin{itemize}
+  \item WhatsApp numa conta real da Meta (falta conta Business e HTTPS público).
+  \item Agenda e pagamento reais: o Pix de hoje não é pagável.
+  \item Escolher um modelo de embedding real e medir a busca de novo.
+  \item Deploy: hoje tudo roda só local.
+\end{itemize}
+\end{bloco}
+
+\begin{bloco}{panel}{ink}{Issues abertas}
+\small
+\begin{itemize}
+  \item \textbf{\#68}: cobrança pode passar do limite de 4 chamadas ao mcp-server.
+  \item \textbf{\#55}: ``apagar meus dados'' não libera horários nem apaga cobranças.
+  \item \textbf{\#64}: já resolvida pelo PR \#67; falta fechar a issue.
+\end{itemize}
+\end{bloco}
+
+\begin{bloco}{panel}{ink}{Outras limitações}
+\small
+\begin{itemize}
+  \item Sem devolução automática de dinheiro e sem notificação de transferência para a equipe.
+  \item LLM falso entende pouco; qualidade das respostas no WhatsApp não é medida.
+  \item Ingestão sem nova tentativa após falha; OCR não testado em foto de celular.
+  \item Tokens sem expiração; app sem instalador; dependências Python sem lock.
+  \item \cod{pipelines/} vazio e donos das áreas ``a definir''.
+\end{itemize}
+\end{bloco}
+
+\end{document}
