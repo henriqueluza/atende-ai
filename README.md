@@ -114,9 +114,13 @@ docker compose exec mcp-server python -m mcp_server.simular_pagamento <id da cob
 # atendente> Suas cobranças: Corte masculino, R$ 45,00: paga.
 # você> Quero cancelar meu horário
 # atendente> Confirma o cancelamento de Corte masculino de 11/12/2026 às 14:00? Esse horário já está pago; a equipe combina a devolução com você. (...)
+# você> sim
+# atendente> Pronto, o agendamento foi cancelado. Como ele já estava pago (R$ 45,00), chamei uma pessoa da equipe (...)
 ```
 
-O atendente falso entende "amanhã" e datas como `11/12`, mas não dias da semana ("sexta"). O horário e a cobrança ficam no banco do servidor MCP; a conversa do `conversar` fica só na memória do comando, então ao fechá-lo o horário continua marcado e a conversa seguinte não o enxerga.
+O atendente falso entende "amanhã" e datas como `11/12`, mas não dias da semana ("sexta"). O salão de exemplo fecha aos domingos e segundas: nesses dias não há horário livre.
+
+O horário e a cobrança ficam no banco do servidor MCP; a conversa do `conversar` fica só na memória do comando. Ao fechá-lo sem cancelar, o horário continua ocupando a vaga e nenhuma conversa seguinte o enxerga: cancele antes de sair, como no exemplo. Para zerar a agenda de teste junto com todo o resto, `docker compose down -v`.
 
 Para ligar no WhatsApp de verdade: [services/agent/README.md](services/agent/README.md#whatsapp).
 
@@ -224,13 +228,13 @@ flowchart LR
     meta -- "mensagem do cliente" --> webhook
     webhook -- "resposta" --> meta
     agente -- "resposta da equipe" --> meta
-    webhook -- "contrato MCP<br/>(só conteúdo público)" --> mcp
+    webhook -- "contrato MCP<br/>(acervo: só público)" --> mcp
     webhook --> llm
     webhook --> db
     agente --> db
     cli -- "ingest, avaliar" --> core
     cli -- "ask, conversar" --> mcp
-    agente -- "contrato MCP<br/>(só conteúdo público)" --> mcp
+    agente -- "contrato MCP<br/>(acervo: só público)" --> mcp
     agente --> llm
     mcp -- "HTTP, sempre com<br/>visibilidade=publico" --> core
     mcp --> agenda
