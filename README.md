@@ -19,7 +19,7 @@ apps/
 exemplos/        documentos de exemplo para ingerir
 tests/           testes de integração entre os serviços
 pipelines/       orquestração e jobs de dados
-ml/              avaliação da busca (perguntas de teste e mínimos do CI)
+ml/              avaliação da busca e das ações (conjuntos de teste e mínimos do CI)
 infra/           Docker e configuração de deploy
 docs/
   adr/           decisões de arquitetura
@@ -33,7 +33,7 @@ docs/
 | 1. Esqueleto de ponta a ponta e contrato MCP | Documento entra, é indexado, e um agente no terminal responde citando a fonte | Concluída, na `main` (#21) |
 | 2. Aprofundar o núcleo de conhecimento | PDF e OCR, pipeline de ingestão, busca híbrida, avaliação no CI, aplicativo de desktop | Concluída, na `main` (#27 e #33) |
 | 3. Agente no WhatsApp respondendo dúvidas | WhatsApp, histórico de conversa, transferência para humano, LGPD | Implementada com o canal falso e servidor simulado; falta ligar numa conta real da Meta |
-| 4. Ações e documentos pela conversa | Agenda e pagamento por MCP, documentos enviados pelo cliente | Não iniciada |
+| 4. Ações e documentos pela conversa | Agenda e pagamento por MCP, documentos enviados pelo cliente | Implementada com agenda e pagamento falsos; falta ligar provedores reais |
 
 ## Como rodar
 
@@ -90,6 +90,34 @@ python -m agent.cli conversar
 # atendente> Abrimos de terça a sábado, das 9h às 19h. Fechamos aos domingos, segundas e feriados.
 ```
 
+Na mesma conversa dá para marcar um horário, pagar e cancelar. O atendente só age depois do "sim" do cliente, e o valor vem do catálogo em `exemplos/servicos.toml`:
+
+```bash
+python -m agent.cli conversar
+# você> Quero agendar corte masculino amanhã às 14h
+# atendente> Confirma Corte masculino em 11/12/2026 às 14:00? Responda SIM para confirmar ou NÃO para desistir.
+# você> sim
+# atendente> Pronto! Seu horário de Corte masculino ficou marcado para 11/12/2026 às 14:00.
+# você> Quero pagar
+# atendente> Posso gerar o Pix de R$ 45,00 para pagar Corte masculino de 11/12/2026 às 14:00? Responda SIM (...)
+# você> sim
+# atendente> Pronto! Para pagar R$ 45,00, use este Pix copia e cola:
+# PIX-DE-TESTE-NAO-PAGAVEL-<id da cobrança>
+```
+
+O Pix é de teste: nenhum banco aceita. Para simular o pagamento, deixe a conversa aberta e rode em outro terminal, com o id que aparece no fim do código:
+
+```bash
+docker compose exec mcp-server python -m mcp_server.simular_pagamento <id da cobrança>
+# De volta à conversa:
+# você> Meu pagamento caiu?
+# atendente> Suas cobranças: Corte masculino, R$ 45,00: paga.
+# você> Quero cancelar meu horário
+# atendente> Confirma o cancelamento de Corte masculino de 11/12/2026 às 14:00? Esse horário já está pago; a equipe combina a devolução com você. (...)
+```
+
+O atendente falso entende "amanhã" e datas como `11/12`, mas não dias da semana ("sexta"). O horário e a cobrança ficam no banco do servidor MCP; a conversa do `conversar` fica só na memória do comando, então ao fechá-lo o horário continua marcado e a conversa seguinte não o enxerga.
+
 Para ligar no WhatsApp de verdade: [services/agent/README.md](services/agent/README.md#whatsapp).
 
 ### Variáveis de ambiente
@@ -102,6 +130,8 @@ Todas ficam no `.env` (que nunca vai para o Git). Os padrões do `.env.example` 
 | `POSTGRES_PASSWORD` | sorteada | Senha do banco. Sorteada só quando falta; ver [Senha do banco](#senha-do-banco) |
 | `CORE_API_TOKEN_ADMIN`, `CORE_API_TOKEN_BUSCA` | sorteados | Quem pode chamar o core-api: administração (aplicativo e linha de comando) e só busca pública (servidor MCP). Ver [ADR 0011](docs/adr/0011-autenticacao-entre-os-servicos.md) |
 | `MCP_SERVER_TOKEN` | sorteado | Quem pode chamar o servidor MCP: serviço do agente, webhook do WhatsApp e linha de comando |
+| `MCP_AGENDA_DB_PASSWORD` | sorteada | Senha do papel `mcp_agenda`, com que o servidor MCP guarda a agenda. Esse papel só enxerga o esquema `agenda` |
+| `PAGAMENTO_SEGREDO` | sorteado | Assina a notificação de pagamento que o provedor envia ao servidor MCP. Sem ele o servidor não sobe |
 | `AGENT_TOKEN` | sorteado | Quem pode usar as rotas da equipe no serviço do agente (`/perguntas`, `/conversas`): o aplicativo de desktop. O webhook não recebe |
 | `DB_PORT`, `CORE_API_PORT`, `MCP_SERVER_PORT`, `AGENT_PORT`, `WHATSAPP_PORT` | `5432`, `8000`, `8001`, `8002`, `8003` | Portas na sua máquina (só em `127.0.0.1`) |
 | `OCR_PROVIDER`, `OCR_IDIOMA` | `tesseract`, `por` | Leitura de imagem e PDF escaneado. `nenhum` desliga |
@@ -114,6 +144,13 @@ Todas ficam no `.env` (que nunca vai para o Git). Os padrões do `.env.example` 
 | `SCORE_MINIMO` | `0.2` | Trechos com score abaixo disso são ignorados pelo agente. Depende do modelo de embedding |
 | `WHATSAPP_PROVIDER` | `fake` | `fake` (nada é enviado) ou `meta` (API oficial do WhatsApp) |
 | `WHATSAPP_NUMERO_ID`, `WHATSAPP_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | vazio | Só para `WHATSAPP_PROVIDER=meta`. Ver [agent](services/agent/README.md) |
+| `SERVICOS_ARQUIVO` | `./exemplos/servicos.toml` | Catálogo de serviços (nome, duração, preço) e horário de funcionamento. É dele que sai o valor de toda cobrança |
+| `AGENDA_PROVIDER`, `PAGAMENTO_PROVIDER` | `fake`, `fake` | Agenda numa tabela própria do Postgres e Pix de teste que nenhum banco aceita. São os únicos por enquanto |
+| `NEGOCIO_FUSO` | `America/Sao_Paulo` | Fuso dos horários do negócio |
+| `AGENDA_DIAS_ADIANTE`, `AGENDA_MAXIMO_POR_CLIENTE` | `60`, `3` | Até quantos dias à frente se marca; horários futuros por cliente |
+| `COBRANCA_MAXIMA` | `100000` | Maior valor, em centavos, que o atendente cobra sozinho. Acima disso a equipe combina |
+| `CONFIRMACAO_MINUTOS` | `10` | Minutos que uma ação espera o "sim" do cliente antes de ser descartada |
+| `ARQUIVO_MAXIMO_MB`, `ARQUIVOS_POR_CONVERSA` | `10`, `20` | Arquivos que o cliente envia: tamanho de cada um e quantos a conversa guarda |
 | `NEGOCIO_NOME` | vazio | Nome que o atendente virtual usa ao se apresentar |
 | `RETENCAO_DIAS` | `30` | Dias que uma conversa fica guardada ([LGPD](docs/lgpd.md)) |
 | `TRANSFERIR_APOS`, `LIMITE_POR_MINUTO` | `2`, `10` | "Não encontrei" seguidos até chamar a equipe; mensagens por minuto de um cliente |
@@ -145,6 +182,7 @@ docker compose up -d --wait
 ruff check .
 pytest                               # tudo em memória; os testes de Postgres são pulados
 python ml/avaliacao/rodar.py         # mede a busca e reprova se ela piorar
+python ml/avaliacao/acoes.py         # tenta manipular o atendente e confere as travas das ações
 
 # Para rodar também contra o Postgres (o CI sempre roda):
 docker compose exec db createdb -U atende atende_teste
@@ -153,7 +191,7 @@ DATABASE_URL_TESTE=postgresql://atende:SUA_SENHA@localhost:5432/atende_teste pyt
 
 ## Arquitetura atual
 
-O que existe de fato ao fim da Etapa 3:
+O que existe de fato ao fim da Etapa 4:
 
 ```mermaid
 flowchart LR
@@ -171,10 +209,11 @@ flowchart LR
         webhook["whatsapp<br/>POST /webhook (assinado)"]
         agente["agent<br/>/perguntas · /conversas"]
         llm["LLM<br/>falso (padrão) ou Claude"]
-        mcp["mcp-server<br/>buscar_conhecimento(pergunta, k)"]
+        mcp["mcp-server<br/>busca · agenda · cobrança<br/>POST /pagamentos/notificacao (assinada)"]
         core["core-api<br/>documentos · busca · avaliação"]
         fila["fila de ingestão<br/>PDF, OCR, chunking, embeddings"]
         db[("Postgres + pgvector<br/>documentos, trechos, arquivos<br/>conversas, mensagens")]
+        agenda[("mesmo Postgres, esquema agenda<br/>agendamentos, cobranças<br/>(papel mcp_agenda)")]
     end
 
     dono --> app
@@ -190,10 +229,11 @@ flowchart LR
     webhook --> db
     agente --> db
     cli -- "ingest, avaliar" --> core
-    cli -- "ask" --> mcp
+    cli -- "ask, conversar" --> mcp
     agente -- "contrato MCP<br/>(só conteúdo público)" --> mcp
     agente --> llm
     mcp -- "HTTP, sempre com<br/>visibilidade=publico" --> core
+    mcp --> agenda
     core --> db
     core -. "arquivo na fila" .-> fila
     fila --> db
@@ -203,6 +243,9 @@ Como ler o desenho:
 
 - **Uma pergunta de cliente** (pelo `ask` ou pelo serviço `agent`) passa pelo servidor MCP e chega ao core-api. O servidor MCP é a única porta do atendente para o acervo, e por ela só passa conteúdo `publico`.
 - **Uma mensagem do WhatsApp** chega assinada pela Meta ao serviço `whatsapp`, o único feito para receber a internet. Ele guarda a mensagem, busca pelo mesmo servidor MCP e responde pelo canal. Quando o cliente pede uma pessoa, ou o atendente virtual não sabe responder duas vezes seguidas, a conversa passa para a equipe, que responde pelo aplicativo.
+- **Uma ação** (marcar, cancelar, cobrar) é uma ferramenta do servidor MCP. O modelo só propõe: o código do agente faz a pergunta de confirmação, espera o "sim" do cliente e só então chama a ferramenta, sempre com o id da conversa como cliente. O valor da cobrança sai do catálogo, no servidor. Cada ação fica registrada na conversa, e a equipe vê horários e cobranças no aplicativo.
+- **O pagamento** não passa pelo atendente: ele entrega o código Pix, e a cobrança só vira "paga" quando o provedor avisa o servidor MCP por uma notificação assinada. O servidor MCP guarda agenda e cobranças com um papel do banco que não enxerga documentos nem conversas.
+- **Um arquivo enviado pelo cliente** (PDF, JPG ou PNG) fica guardado junto da conversa, nunca entra no acervo, e passa a conversa para a equipe.
 - **Administrar o acervo** (enviar, listar, excluir, pesquisar em documentos internos, avaliar) é falar direto com o core-api. Não existe ferramenta MCP para isso.
 - **Texto e markdown** são indexados na hora. **PDF e imagem** entram na fila: uma thread do core-api lê o texto (com OCR quando é foto), divide em trechos e gera os embeddings.
 - **A busca** soma duas notas: a semelhança do embedding e a fração das palavras da pergunta presentes no trecho.
@@ -213,6 +256,41 @@ A regra de visibilidade tem três travas independentes, e há teste para cada um
 Cada parte tem um README com mais detalhe: [core-api](services/core-api/README.md), [mcp-server](services/mcp-server/README.md) (o contrato), [agent](services/agent/README.md), [desktop](apps/desktop/README.md), [ml](ml/README.md), [infra](infra/README.md), [tests](tests/README.md).
 
 ## Registro de mudanças
+
+### Etapa 4: ações e documentos pela conversa (2026-12-10)
+
+**O que foi feito**
+- Servidor MCP: catálogo de serviços e agenda (`consultar_servicos`, `consultar_horarios`, `consultar_agendamentos`, `agendar`, `cancelar_agendamento`) e cobrança Pix (`gerar_cobranca`, `consultar_cobrancas`), com provedores falsos. Os dados ficam no esquema `agenda`, com um papel do banco só dele (#54, #59).
+- Notificação de pagamento: `POST /pagamentos/notificacao`, assinada com `PAGAMENTO_SEGREDO`. É o único jeito de uma cobrança virar "paga" (#59).
+- Agente: o modelo escolhe a ferramenta, num laço de no máximo 4 chamadas por mensagem. Ação que muda algo só roda depois do "sim" do cliente, conferido em código (#53, #65).
+- Cobrança pela conversa: a pergunta de confirmação mostra o valor do catálogo; o código Pix vai ao cliente e não fica guardado na conversa, no log nem no que o modelo lê. Cancelar um horário já pago avisa o cliente e chama a equipe para combinar a devolução (#65).
+- Documentos do cliente: PDF, JPG e PNG enviados pelo WhatsApp ficam junto da conversa, nunca no acervo, com limite de tamanho e de quantidade (#52).
+- Aplicativo de desktop: a tela **Conversas** mostra os arquivos, os horários e as cobranças de cada conversa, com o aviso de devolução (#58, #63).
+- Avaliação das ações: dois conjuntos (um modelo totalmente manipulado e mensagens de cliente tentando manipular) conferem sete travas no CI (#66).
+- Linha de comando: `conversar` passa a usar as ações, como o WhatsApp.
+
+**Decisões**
+- Ações como ferramentas MCP, provedor atrás de interface, confirmação e identidade do cliente decididas em código, valor só do catálogo: [ADR 0012](docs/adr/0012-acoes-pela-conversa.md).
+
+**Como verificar**
+- `pytest` e `python ml/avaliacao/acoes.py`.
+- `pytest services/agent/tests/test_cli.py -k agenda_so_depois_do_sim`: no terminal, nada é marcado nem cobrado antes do "sim".
+- Com o sistema no ar, a conversa de "Como rodar": marcar, pagar com `simular_pagamento`, perguntar se o pagamento caiu e cancelar.
+- Verificado à mão no docker compose completo, pelo `conversar`: horário marcado, Pix de teste gerado, pagamento simulado, cobrança "paga" e cancelamento de horário pago transferido para a equipe.
+
+**Quem já tinha o sistema rodando**
+- `python infra/gerar_tokens.py` (acrescenta `MCP_AGENDA_DB_PASSWORD` e `PAGAMENTO_SEGREDO` ao `.env`) e `docker compose up -d --build`. Sem isso o docker compose não sobe.
+
+**Limitações conhecidas / próximo passo**
+- **Agenda e pagamento são falsos.** Nenhum provedor real foi ligado: o Pix gerado não é pagável e o pagamento só acontece com `simular_pagamento`. Ligar um provedor de cada é o próximo passo, e pede conta em cada um.
+- **O atendente não devolve dinheiro.** Cancelar um horário pago só avisa a equipe, que combina a devolução por fora.
+- **O Claude nunca rodou com chave real** neste fluxo. O laço de ferramentas foi testado com um cliente simulado, e a avaliação das ações rodou só com o LLM falso e com o adversário.
+- O LLM falso reconhece poucos jeitos de pedir: "amanhã" e datas, não dias da semana; nome inteiro do serviço.
+- "Apagar meus dados" apaga a conversa, mas não libera os horários marcados nem apaga as cobranças (#55).
+- O aplicativo mostra "Situação do horário não informada" numa cobrança paga cujo horário foi cancelado: o servidor ainda não informa o horário de cada cobrança (#64).
+- Com uma cobrança na mensagem, o agente pode passar de 4 chamadas ao servidor MCP, porque as consultas que o código faz para montar a pergunta não entram na conta do limite.
+- A janela do aplicativo (Electron) não foi conferida à mão nesta etapa: os dados foram conferidos pelo mesmo código do processo principal, num navegador.
+- Continuam valendo: embedder real não escolhido, WhatsApp nunca ligado numa conta real, dependências Python sem lock.
 
 ### Autenticação entre os serviços, parte 3: serviço do agente (2026-12-07)
 

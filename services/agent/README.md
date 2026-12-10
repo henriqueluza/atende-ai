@@ -78,7 +78,7 @@ O CLI lê do `.env` só as variáveis destas tabelas e `ANTHROPIC_API_KEY`.
 python -m agent.cli conversar
 ```
 
-É o mesmo fluxo, com o canal falso: o aviso de privacidade na primeira mensagem, o histórico, "atendente" para chamar uma pessoa e "apagar meus dados". As conversas ficam só na memória do comando.
+É o mesmo fluxo, com o canal falso: o aviso de privacidade na primeira mensagem, o histórico, "atendente" para chamar uma pessoa e "apagar meus dados". As conversas ficam só na memória do comando. As ações (agendar, cancelar, cobrar) também valem, com a mesma confirmação: o que for marcado fica na agenda do servidor MCP, mesmo depois de fechar o comando.
 
 Para enviar um arquivo como se fosse o cliente: `/arquivo caminho/do/arquivo.pdf legenda opcional`. O tipo declarado sai da extensão, como o WhatsApp faz, e o conteúdo passa pelas mesmas conferências.
 
@@ -187,7 +187,7 @@ Este caminho ainda não foi exercitado com uma conta real: os testes usam um ser
 
 ## Ações pela conversa (agenda)
 
-Quando o servidor MCP oferece as ferramentas de agenda, o atendimento do WhatsApp passa a consultar horários, agendar e cancelar ([ADR 0012](../../docs/adr/0012-acoes-pela-conversa.md)). O `ask`, o `conversar` e o `/perguntas` continuam só com busca e redação, sem ações.
+Quando o servidor MCP oferece as ferramentas de agenda, o atendimento do WhatsApp e o `conversar`, que o simula no terminal, passam a consultar horários, agendar, cancelar e cobrar ([ADR 0012](../../docs/adr/0012-acoes-pela-conversa.md)). O `ask` e o `/perguntas` continuam só com busca e redação, sem ações.
 
 **O modelo propõe, o código confirma.**
 

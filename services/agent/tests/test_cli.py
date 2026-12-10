@@ -2,10 +2,13 @@ import os
 
 import httpx
 import pytest
-from agent.atendente import Resposta
+from agenda_falsa import AgendaFalsa, servidor_com_agenda
+from agent.atendente import Resposta, busca_por_mcp, ferramentas_por_mcp
 from agent.cli import ErroDeUso, buscar_no_mcp, carregar_env, escolher_llm, formatar, ingerir, main
 from agent.cli import _core_api as cliente_do_core_api
 from agent.llm import Fonte, LLMClaude, LLMFalso
+
+ACOES = ("agendar", "cancelar_agendamento", "gerar_cobranca")
 
 
 def _core_api(responder):
@@ -115,6 +118,7 @@ async def test_conversar_simula_o_whatsapp_no_terminal(monkeypatch):
         return [Fonte("## Horário\n\nAbrimos das 9h às 19h.", "faq.md", 0.6)]
 
     monkeypatch.setattr(cli, "buscar_no_mcp", lambda: buscar)
+    monkeypatch.setattr(cli, "ferramentas_no_mcp", lambda: None)  # servidor só com a busca
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
     falas = iter(["Que horas abrem?", "atendente", "oi?", ""])
     saida: list[str] = []
@@ -125,6 +129,40 @@ async def test_conversar_simula_o_whatsapp_no_terminal(monkeypatch):
     assert saida[2] == "atendente> Abrimos das 9h às 19h."
     assert "pessoa da equipe" in saida[3]
     assert saida[4] == "(sem resposta: a conversa está com a equipe)"
+
+
+@pytest.mark.anyio
+async def test_conversar_no_terminal_agenda_so_depois_do_sim(monkeypatch):
+    from agent import cli
+
+    agenda = AgendaFalsa()
+    servidor = servidor_com_agenda(agenda)
+    monkeypatch.setattr(cli, "buscar_no_mcp", lambda: busca_por_mcp(servidor))
+    monkeypatch.setattr(cli, "ferramentas_no_mcp", lambda: ferramentas_por_mcp(servidor))
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    falas = iter(
+        ["Quero agendar um corte masculino amanhã às 14h", "sim", "Quero pagar", "sim", ""]
+    )
+    saida: list[str] = []
+    feitas: list[list[str]] = []
+
+    def ler(_):
+        feitas.append([nome for nome, _ in agenda.chamadas if nome in ACOES])
+        return next(falas)
+
+    await cli.conversar(ler=ler, escrever=saida.append)
+
+    assert saida[2].startswith("atendente> Confirma Corte masculino em ")
+    assert saida[3].startswith("atendente> Pronto! Seu horário de Corte masculino ficou marcado")
+    assert saida[4].startswith(
+        "atendente> Posso gerar o Pix de R$ 45,00 para pagar Corte masculino"
+    )
+    assert saida[5].startswith("atendente> Pronto! Para pagar R$ 45,00, use este Pix copia e cola:")
+    # Antes de cada "sim" nada tinha sido feito: o modelo propõe, o código confirma.
+    assert feitas == [[], [], ["agendar"], ["agendar"], ["agendar", "gerar_cobranca"]]
+    # O cliente enviado ao servidor é sempre o id da conversa, nunca o telefone.
+    clientes = {args["cliente"] for _, args in agenda.chamadas if "cliente" in args}
+    assert len(clientes) == 1 and "5500000000000" not in clientes
 
 
 def test_ingest_e_avaliar_chamam_o_core_api_com_o_token_de_administracao():

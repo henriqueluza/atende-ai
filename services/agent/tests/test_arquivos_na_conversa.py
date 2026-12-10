@@ -407,6 +407,7 @@ async def test_conversar_no_terminal_envia_arquivo_pelo_canal_falso(monkeypatch,
     from agent import cli
 
     monkeypatch.setattr(cli, "buscar_no_mcp", lambda: _sem_busca)
+    monkeypatch.setattr(cli, "ferramentas_no_mcp", lambda: None)
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
     (tmp_path / "pedido.pdf").write_bytes(PDF)
     (tmp_path / "pagina.html").write_bytes(b"<html>")
