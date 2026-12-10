@@ -7,7 +7,7 @@ memória e no Postgres de verdade.
 import logging
 import threading
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import httpx
 import pytest
@@ -45,7 +45,16 @@ FERRAMENTAS = {
     "gerar_cobranca",
     "consultar_cobrancas",
 }
-CAMPOS = {"id", "agendamento", "servico", "valor_centavos", "situacao", "pix_copia_e_cola"}
+CAMPOS = {
+    "id",
+    "agendamento",
+    "servico",
+    "valor_centavos",
+    "situacao",
+    "pix_copia_e_cola",
+    "inicio",
+    "agendamento_situacao",
+}
 CLIENTE_A = str(uuid.uuid4())
 CLIENTE_B = str(uuid.uuid4())
 AMANHA_10H = datetime(2027, 3, 3, 10, 0)
@@ -119,6 +128,127 @@ async def test_gerar_e_consultar_no_formato_do_contrato(cliente_mcp, agenda):
     assert cobranca["pix_copia_e_cola"] in _texto(gerada)
     assert lista.is_error is False
     assert lista.structured_content == {"cobrancas": [cobranca]}
+
+
+# --- O agendamento junto da cobrança (issue #64) ----------------------------------------------
+
+
+async def _consultadas(mcp: Client) -> list[dict]:
+    resposta = await _chamar(mcp, "consultar_cobrancas", cliente=CLIENTE_A)
+    return resposta.structured_content["cobrancas"]
+
+
+@pytest.mark.anyio
+async def test_pendente_de_horario_marcado_traz_inicio_e_situacao_do_agendamento(
+    cliente_mcp, agenda
+):
+    agendamento = _marcar(agenda, hora=14)
+
+    gerada = await _chamar(
+        cliente_mcp, "gerar_cobranca", cliente=CLIENTE_A, agendamento=agendamento
+    )
+    [consultada] = await _consultadas(cliente_mcp)
+
+    cobranca = gerada.structured_content["cobranca"]
+    assert (cobranca["inicio"], cobranca["agendamento_situacao"]) == ("2027-03-03T14:00", "marcado")
+    assert consultada == cobranca
+    assert consultada["situacao"] == "pendente"
+
+
+@pytest.mark.anyio
+async def test_paga_de_horario_cancelado_aparece_para_a_equipe_devolver(
+    cliente_mcp, agenda, cobrancas
+):
+    """O caso que motivou os campos: consultar_agendamentos não mostra mais o horário."""
+    agendamento = _marcar(agenda, hora=14)
+    cobranca = cobrancas.gerar(CLIENTE_A, agendamento).cobranca
+    cobrancas.armazem.registrar_pagamento(cobranca.id, 5000, agenda.agora())
+    await _chamar(cliente_mcp, "cancelar_agendamento", cliente=CLIENTE_A, agendamento=agendamento)
+
+    [consultada] = await _consultadas(cliente_mcp)
+    agendamentos = await _chamar(cliente_mcp, "consultar_agendamentos", cliente=CLIENTE_A)
+
+    assert consultada["situacao"] == "paga"
+    assert consultada["agendamento_situacao"] == "cancelado"
+    assert consultada["inicio"] == "2027-03-03T14:00"
+    assert consultada["pix_copia_e_cola"] is None
+    assert agendamentos.structured_content["agendamentos"] == []
+
+
+@pytest.mark.anyio
+async def test_cancelada_junto_com_o_horario(cliente_mcp, agenda):
+    agendamento = _marcar(agenda, hora=14)
+    await _chamar(cliente_mcp, "gerar_cobranca", cliente=CLIENTE_A, agendamento=agendamento)
+    await _chamar(cliente_mcp, "cancelar_agendamento", cliente=CLIENTE_A, agendamento=agendamento)
+
+    [consultada] = await _consultadas(cliente_mcp)
+
+    assert (consultada["situacao"], consultada["agendamento_situacao"]) == (
+        "cancelada",
+        "cancelado",
+    )
+    assert consultada["inicio"] == "2027-03-03T14:00"
+
+
+@pytest.mark.anyio
+async def test_horario_que_ja_passou_continua_com_inicio_e_marcado(cliente_mcp, agenda, relogio):
+    agendamento = _marcar(agenda, hora=14)
+    gerada = await _chamar(
+        cliente_mcp, "gerar_cobranca", cliente=CLIENTE_A, agendamento=agendamento
+    )
+    relogio.agora = datetime(2027, 3, 3, 16, 0, tzinfo=FUSO)
+
+    [consultada] = await _consultadas(cliente_mcp)
+    de_novo = await _chamar(
+        cliente_mcp, "gerar_cobranca", cliente=CLIENTE_A, agendamento=agendamento
+    )
+
+    assert (consultada["inicio"], consultada["agendamento_situacao"]) == (
+        "2027-03-03T14:00",
+        "marcado",
+    )
+    assert de_novo.structured_content == gerada.structured_content
+    # consultar_agendamentos só traz os futuros: o horário só aparece pela cobrança.
+    agendamentos = await _chamar(cliente_mcp, "consultar_agendamentos", cliente=CLIENTE_A)
+    assert agendamentos.structured_content["agendamentos"] == []
+
+
+@pytest.mark.anyio
+async def test_pedir_de_novo_traz_o_horario_de_cada_cobranca(cliente_mcp, agenda):
+    """Três horários do mesmo cliente: gerar_cobranca de novo devolve, para cada um, o início do
+    próprio agendamento (a junção é pelo agendamento, não pelo cliente)."""
+    horarios = {hora: _marcar(agenda, hora=hora) for hora in (10, 13, 16)}
+    for agendamento in horarios.values():
+        await _chamar(cliente_mcp, "gerar_cobranca", cliente=CLIENTE_A, agendamento=agendamento)
+
+    for hora, agendamento in horarios.items():
+        de_novo = await _chamar(
+            cliente_mcp, "gerar_cobranca", cliente=CLIENTE_A, agendamento=agendamento
+        )
+        cobranca = de_novo.structured_content["cobranca"]
+        assert cobranca["agendamento"] == agendamento
+        assert (cobranca["inicio"], cobranca["agendamento_situacao"]) == (
+            f"2027-03-03T{hora}:00",
+            "marcado",
+        )
+
+
+@pytest.mark.anyio
+async def test_cobrancas_de_horarios_diferentes_trazem_cada_uma_o_seu(cliente_mcp, agenda, relogio):
+    """A junção casa cada cobrança com o seu agendamento, e não com o de outra."""
+    manha = _marcar(agenda, hora=10)
+    tarde = _marcar(agenda, hora=16)
+    await _chamar(cliente_mcp, "gerar_cobranca", cliente=CLIENTE_A, agendamento=manha)
+    relogio.agora += timedelta(minutes=1)
+    await _chamar(cliente_mcp, "gerar_cobranca", cliente=CLIENTE_A, agendamento=tarde)
+    await _chamar(cliente_mcp, "cancelar_agendamento", cliente=CLIENTE_A, agendamento=manha)
+
+    consultadas = await _consultadas(cliente_mcp)
+
+    assert [(c["agendamento"], c["inicio"], c["agendamento_situacao"]) for c in consultadas] == [
+        (tarde, "2027-03-03T16:00", "marcado"),
+        (manha, "2027-03-03T10:00", "cancelado"),
+    ]
 
 
 @pytest.mark.anyio

@@ -127,11 +127,14 @@ WHERE id = %s AND cliente = %s
 FOR UPDATE
 """
 
+# As duas consultas trazem a cobrança junto com o início e a situação do agendamento dela,
+# numa junção só, nas colunas que _cobranca() espera.
 _COBRANCA_ATIVA = """
-SELECT id::text, cliente, agendamento::text, servico, valor_centavos, pix_copia_e_cola, situacao,
-       criada_em
-FROM agenda.cobrancas
-WHERE agendamento = %s AND situacao IN ('pendente', 'paga')
+SELECT c.id::text, c.cliente, c.agendamento::text, c.servico, c.valor_centavos,
+       c.pix_copia_e_cola, c.situacao, c.criada_em, a.inicio, a.situacao
+FROM agenda.cobrancas AS c
+JOIN agenda.agendamentos AS a ON a.id = c.agendamento
+WHERE c.agendamento = %s AND c.situacao IN ('pendente', 'paga')
 """
 
 _NOVA_COBRANCA = """
@@ -141,11 +144,12 @@ VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
 """
 
 _COBRANCAS_DO_CLIENTE = """
-SELECT id::text, cliente, agendamento::text, servico, valor_centavos, pix_copia_e_cola, situacao,
-       criada_em
-FROM agenda.cobrancas
-WHERE cliente = %s
-ORDER BY criada_em DESC
+SELECT c.id::text, c.cliente, c.agendamento::text, c.servico, c.valor_centavos,
+       c.pix_copia_e_cola, c.situacao, c.criada_em, a.inicio, a.situacao
+FROM agenda.cobrancas AS c
+JOIN agenda.agendamentos AS a ON a.id = c.agendamento
+WHERE c.cliente = %s
+ORDER BY c.criada_em DESC
 LIMIT %s
 """
 
@@ -312,9 +316,21 @@ def _agendamento(linha: tuple) -> Agendamento:
 
 
 def _cobranca(linha: tuple) -> Cobranca:
-    id, cliente, agendamento, servico, valor, pix, situacao, criada_em = linha
+    """Uma linha de _COBRANCA_ATIVA ou de _COBRANCAS_DO_CLIENTE."""
+    id, cliente, agendamento, servico, valor, pix, situacao, criada_em, inicio, do_agendamento = (
+        linha
+    )
     return Cobranca(
-        id, cliente, agendamento, servico, valor, pix, SituacaoDaCobranca(situacao), criada_em
+        id,
+        cliente,
+        agendamento,
+        servico,
+        valor,
+        pix,
+        SituacaoDaCobranca(situacao),
+        criada_em,
+        inicio,
+        Situacao(do_agendamento),
     )
 
 

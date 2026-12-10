@@ -21,7 +21,7 @@ from mcp_server.agenda import Agenda, Agendamento, ErroDaAgenda, Servico
 log = logging.getLogger("mcp_server")
 
 INDISPONIVEL = "A agenda está indisponível no momento."
-_FORMATO_DO_HORARIO = "%Y-%m-%dT%H:%M"
+FORMATO_DO_HORARIO = "%Y-%m-%dT%H:%M"
 
 
 def _data_que_existe(texto: str) -> str:
@@ -30,7 +30,7 @@ def _data_que_existe(texto: str) -> str:
 
 
 def _data_e_hora_que_existem(texto: str) -> str:
-    datetime.strptime(texto, _FORMATO_DO_HORARIO)
+    datetime.strptime(texto, FORMATO_DO_HORARIO)
     return texto
 
 
@@ -142,7 +142,7 @@ def registrar(servidor: MCPServer, agenda: Agenda) -> None:
     async def agendar(
         cliente: Cliente, servico: NomeDoServico, inicio: Inicio
     ) -> RespostaAgendamento:
-        quando = datetime.strptime(inicio, _FORMATO_DO_HORARIO)
+        quando = datetime.strptime(inicio, FORMATO_DO_HORARIO)
         marcado = await executar("agendar", agenda.agendar, cliente, servico, quando)
         return RespostaAgendamento(agendamento=_agendamento(marcado))
 
@@ -184,7 +184,7 @@ def _agendamento(agendamento: Agendamento) -> AgendamentoDoCliente:
     return AgendamentoDoCliente(
         id=agendamento.id,
         servico=agendamento.servico,
-        inicio=agendamento.inicio.strftime(_FORMATO_DO_HORARIO),
-        fim=agendamento.fim.strftime(_FORMATO_DO_HORARIO),
+        inicio=agendamento.inicio.strftime(FORMATO_DO_HORARIO),
+        fim=agendamento.fim.strftime(FORMATO_DO_HORARIO),
         situacao=agendamento.situacao.value,
     )
