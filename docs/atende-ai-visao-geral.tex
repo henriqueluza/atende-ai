@@ -103,16 +103,19 @@ todas testadas, garantem isso.
 % ------------------------------------------------------------ 3
 \section{As quatro etapas}
 
-\begin{description}[style=nextline,leftmargin=1.2em,itemsep=0.45em,font=\normalfont\bfseries]
-  \item[Etapa 1 · Esqueleto e contrato MCP]
-    Documento indexado e respondido no terminal, com fonte. \nota{Concluída.}
-  \item[Etapa 2 · Núcleo de conhecimento]
-    PDF, OCR, busca híbrida, avaliação no CI e app de desktop. \nota{Concluída.}
-  \item[Etapa 3 · Agente no WhatsApp]
-    WhatsApp, histórico, transferência para humano e LGPD. \nota{Feita com canal falso.}
-  \item[Etapa 4 · Ações pela conversa]
-    Agenda e Pix via MCP, arquivos enviados pelo cliente. \nota{Feita com provedores falsos.}
-\end{description}
+\begin{enumerate}[leftmargin=1.4em,itemsep=0.35em,label=\textbf{\arabic*.}]
+  \item \textbf{Esqueleto e contrato MCP.} Um documento entra, é indexado, e o agente responde no
+    terminal citando a fonte.
+  \item \textbf{Núcleo de conhecimento.} Entraram PDF e OCR, a busca híbrida, a avaliação da busca
+    no CI e o app de desktop.
+  \item \textbf{Agente no WhatsApp.} O atendente passou a conversar pelo WhatsApp, com histórico,
+    transferência para humano e LGPD.
+  \item \textbf{Ações pela conversa.} O cliente marca horários, paga por Pix e envia arquivos pela
+    própria conversa.
+\end{enumerate}
+
+As etapas 1 e 2 estão concluídas. A 3 e a 4 funcionam com WhatsApp, agenda e Pix falsos; o que falta
+para ligar os serviços reais está na seção 6.
 
 % ------------------------------------------------------------ 4
 \newpage
@@ -208,14 +211,18 @@ Em destaque (fundo cinza e borda grossa), o contrato MCP, a fronteira entre as d
 \newpage
 \section{As partes principais}
 
-\begin{description}[style=nextline,leftmargin=1.2em,itemsep=0.45em,font=\normalfont\bfseries\ttfamily]
-  \item[services/core-api] Acervo: envio de documentos, extração (PDF e OCR), trechos, embeddings e busca híbrida.
-  \item[services/mcp-server] Ferramentas do atendente: busca, agenda e cobrança Pix.
-  \item[services/agent] O atendente: CLI, serviço HTTP da equipe e webhook do WhatsApp.
-  \item[apps/desktop] App da equipe (Electron): acervo, teste do atendente e conversas.
-  \item[ml/avaliacao] Mede a busca e as travas das ações; reprova o PR se piorar.
-  \item[infra, tests, docs] Docker e tokens, testes de integração, ADRs e LGPD.
-\end{description}
+\begin{itemize}[itemsep=0.35em]
+  \item \textbf{core-api} guarda o acervo: recebe os documentos, extrai o texto (PDF e OCR), divide em
+    trechos e faz a busca.
+  \item \textbf{mcp-server} é a porta do atendente para o resto do sistema: busca, agenda e cobrança Pix.
+  \item \textbf{agent} é o atendente, em três formas: linha de comando, serviço da equipe e webhook do
+    WhatsApp.
+  \item \textbf{App de desktop} (Electron) é onde a equipe cuida do acervo, testa o atendente e assume
+    conversas.
+  \item \textbf{Avaliação} mede a busca e as travas das ações, e reprova o PR se algo piorar.
+  \item \textbf{Infra, testes e docs}: Docker e geração de tokens, testes de integração entre os
+    serviços e as decisões de arquitetura (ADRs).
+\end{itemize}
 
 % ------------------------------------------------------------ 6
 \section{O que ficou faltando}
