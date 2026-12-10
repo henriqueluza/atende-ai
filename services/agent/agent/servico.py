@@ -16,12 +16,13 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from agent.agenda_da_equipe import AgendaIndisponivel
 from agent.arquivos import TIPOS_ACEITOS, Arquivo, nome_seguro
 from agent.atendente import SCORE_MINIMO, Buscar, ErroDeBusca
 from agent.atendimento import Atendimento, ConversaNaoEncontrada
 from agent.autenticacao import Autenticacao, token_da_equipe
 from agent.canal import TAMANHO_MAXIMO, ErroDeCanal
-from agent.cli import buscar_no_mcp, carregar_env, escolher_llm
+from agent.cli import buscar_no_mcp, carregar_env, escolher_llm, ferramentas_no_mcp
 from agent.config import montar_atendimento
 from agent.conversas import ConversasIndisponiveis, Mensagem, Resumo, mascarar
 from agent.llm import LLM, SEM_RESPOSTA, ErroDoLLM
@@ -88,6 +89,34 @@ class ConversaInteira(BaseModel):
     arquivos: list[ArquivoDaConversa] = []
 
 
+class AgendamentoDaConversa(BaseModel):
+    id: str
+    servico: str
+    inicio: str  # AAAA-MM-DDTHH:MM, no fuso do negócio, como o servidor MCP devolve
+    fim: str
+    situacao: str  # marcado ou cancelado
+
+
+class CobrancaDaConversa(BaseModel):
+    """Sem o código de pagamento: a equipe vê o valor e a situação."""
+
+    id: str
+    agendamento: str
+    servico: str
+    valor_centavos: int
+    situacao: str  # pendente, paga ou cancelada
+    # Do agendamento desta cobrança: null enquanto o servidor MCP não manda (issue #64). Com
+    # eles a equipe vê a cobrança paga de um horário cancelado (dinheiro a devolver).
+    inicio: str | None = None  # AAAA-MM-DDTHH:MM
+    agendamento_situacao: str | None = None  # marcado ou cancelado
+
+
+class AgendaDaConversa(BaseModel):
+    disponivel: bool  # False: o servidor de ferramentas não oferece agenda
+    agendamentos: list[AgendamentoDaConversa]
+    cobrancas: list[CobrancaDaConversa]
+
+
 class RespostaDaEquipe(BaseModel):
     texto: str = Field(min_length=1, max_length=TAMANHO_MAXIMO)
 
@@ -104,7 +133,9 @@ def criar_app(
     buscar = buscar or buscar_no_mcp()  # sem o token do servidor MCP o serviço não sobe
     llm = llm or escolher_llm()  # configuração inválida impede o início
     score_minimo = float(os.environ.get("SCORE_MINIMO") or SCORE_MINIMO)
-    atendimento = atendimento or montar_atendimento(buscar=buscar, llm=llm)
+    if atendimento is None:
+        # As ferramentas do mesmo servidor MCP: a rota da agenda da conversa consulta por elas.
+        atendimento = montar_atendimento(buscar=buscar, llm=llm, ferramentas=ferramentas_no_mcp())
 
     app = FastAPI(title="atende-ai agente", lifespan=limpeza_periodica(atendimento))
     # O último a entrar é o primeiro a rodar: confere o Host e depois o token, antes das rotas.
@@ -167,6 +198,14 @@ def criar_app(
             mensagens=[_mensagem(mensagem) for mensagem in mensagens],
             arquivos=[_arquivo(arquivo) for arquivo in arquivos],
         )
+
+    @app.get("/conversas/{id}/agenda")
+    async def ver_agenda(id: str) -> AgendaDaConversa:
+        """Os horários e as cobranças do cliente desta conversa, sem o código de pagamento."""
+        try:
+            return AgendaDaConversa(**await atendimento.agenda(id))
+        except AgendaIndisponivel:
+            raise HTTPException(503, "Agenda indisponível no momento.") from None
 
     @app.get("/conversas/{id}/arquivos/{arquivo_id}")
     def baixar_arquivo(id: str, arquivo_id: str) -> Response:

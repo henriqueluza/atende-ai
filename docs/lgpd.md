@@ -27,6 +27,11 @@ O que **não** é guardado: nome do perfil, foto de perfil, áudio, vídeo, figu
 - **Limites:** `ARQUIVO_MAXIMO_MB` (padrão 10) por arquivo e `ARQUIVOS_POR_CONVERSA` (padrão 20).
 - **Dado sensível:** um exame ou documento pessoal é dado pessoal sensível na maioria dos casos. O cliente escolhe enviar; o aviso de privacidade não fala de arquivos especificamente.
 
+### Horários e cobranças pela conversa
+
+- **O código de pagamento não é guardado pelo agente.** O Pix copia e cola vai ao cliente na mensagem de sucesso, mas no histórico da conversa essa mensagem fica com "[código Pix enviado ao cliente; não fica guardado]" no lugar do código. Ele não entra no registro de sistema da ação nem no log, e não vai ao modelo: o resultado das consultas chega ao modelo só com os campos de uma lista fechada, sem o código e sem link ou QR code de pagamento. A pendência de cobrança guarda o valor mostrado na pergunta (para conferir a resposta do servidor), nunca o código. Quem guarda o código é o servidor MCP, junto da cobrança.
+- **O que a equipe passa a ver:** pela rota `GET /conversas/{id}/agenda` (com o token da equipe), os horários futuros do cliente daquela conversa (serviço, início, fim e situação) e as cobranças (serviço, valor, situação, e o início e a situação do horário de cada uma), lidos na hora do servidor MCP. O código de pagamento não vai para a equipe. O agente não guarda nada disso: cada pedido consulta o servidor, sempre com o id da conversa da URL como cliente.
+
 ## O que o cliente fica sabendo
 
 A primeira resposta de toda conversa é um aviso: quem está respondendo é um atendente virtual, a conversa fica guardada por um número de dias, e como falar com uma pessoa ou apagar os dados. O texto está em `aviso_de_privacidade` (`services/agent/agent/atendimento.py`).
@@ -40,7 +45,7 @@ A primeira resposta de toda conversa é um aviso: quem está respondendo é um a
 | Direito | Como é atendido |
 |---|---|
 | Eliminação | O cliente escreve "apagar meus dados" e a conversa inteira, com os arquivos, é apagada na hora, em qualquer situação, junto com a ação pendente e o registro das ações. A equipe faz o mesmo pelo aplicativo ("Apagar conversa") ou por `DELETE /conversas/{id}` |
-| Acesso | `GET /conversas/{id}` devolve tudo que existe sobre a conversa, com a lista de arquivos; cada arquivo sai por `GET /conversas/{id}/arquivos/{arquivo_id}`. A entrega ao cliente é feita pela equipe |
+| Acesso | `GET /conversas/{id}` devolve tudo que existe sobre a conversa, com a lista de arquivos; cada arquivo sai por `GET /conversas/{id}/arquivos/{arquivo_id}`, e os horários e as cobranças por `GET /conversas/{id}/agenda`. A entrega ao cliente é feita pela equipe |
 | Revisão por pessoa | O cliente escreve "atendente" e a conversa passa para a equipe |
 | Informação | O aviso da primeira mensagem |
 
@@ -49,7 +54,7 @@ A primeira resposta de toda conversa é um aviso: quem está respondendo é um a
 | Operador | O que recebe | Quando |
 |---|---|---|
 | Meta (WhatsApp) | Telefone, todas as mensagens e os arquivos (a Meta já os tem: o cliente enviou por ela) | Sempre: é o canal |
-| Anthropic | A pergunta, as últimas 6 falas da conversa, os trechos do acervo e, quando o servidor MCP oferece a agenda, o resultado das consultas (serviços, horários livres e os agendamentos do próprio cliente). **Não** recebe o telefone nem o id da conversa | Só com `LLM_PROVIDER=anthropic` |
+| Anthropic | A pergunta, as últimas 6 falas da conversa, os trechos do acervo e, quando o servidor MCP oferece a agenda, o resultado das consultas (serviços, horários livres, os agendamentos e as cobranças do próprio cliente, estas sem o código de pagamento). **Não** recebe o telefone nem o id da conversa | Só com `LLM_PROVIDER=anthropic` |
 | Serviço de embeddings | O texto da pergunta | Só com `EMBEDDINGS_PROVIDER=openai` |
 
 Com os padrões (`fake`), nada sai da máquina além do WhatsApp.

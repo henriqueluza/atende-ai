@@ -50,6 +50,8 @@ _ESQUEMA = [
         argumentos jsonb NOT NULL,
         criada_em timestamptz NOT NULL
     )""",
+    # O valor que a pergunta de cobrança mostrou (#60). Instalações do #53 já têm a tabela.
+    "ALTER TABLE pendencias ADD COLUMN IF NOT EXISTS valor_centavos bigint",
     # Arquivos enviados pelo cliente (ADR 0012, item 8). O nome não é `arquivos` porque essa
     # tabela é do core-api (os arquivos do acervo): o que o cliente manda nunca vai para lá.
     """CREATE TABLE IF NOT EXISTS arquivos_da_conversa (
@@ -113,17 +115,19 @@ RETURNING id
 """
 
 _GUARDAR_PENDENCIA = """
-INSERT INTO pendencias (conversa_id, ferramenta, argumentos, criada_em)
-SELECT %(conversa)s::uuid, %(ferramenta)s::text, %(argumentos)s::jsonb, %(criada_em)s::timestamptz
+INSERT INTO pendencias (conversa_id, ferramenta, argumentos, criada_em, valor_centavos)
+SELECT %(conversa)s::uuid, %(ferramenta)s::text, %(argumentos)s::jsonb, %(criada_em)s::timestamptz,
+       %(valor)s::bigint
 WHERE EXISTS (SELECT 1 FROM conversas WHERE id = %(conversa)s::uuid)
 ON CONFLICT (conversa_id) DO UPDATE
 SET ferramenta = EXCLUDED.ferramenta, argumentos = EXCLUDED.argumentos,
-    criada_em = EXCLUDED.criada_em
+    criada_em = EXCLUDED.criada_em, valor_centavos = EXCLUDED.valor_centavos
 """
 
 # Apagar e devolver num comando só: de duas entregas do mesmo "sim", só uma recebe a linha.
 _TOMAR_PENDENCIA = """
-DELETE FROM pendencias WHERE conversa_id = %s RETURNING ferramenta, argumentos, criada_em
+DELETE FROM pendencias WHERE conversa_id = %s
+RETURNING ferramenta, argumentos, criada_em, valor_centavos
 """
 
 
@@ -244,6 +248,7 @@ class ConversasPostgres:
             "ferramenta": pendencia.ferramenta,
             "argumentos": json.dumps(pendencia.argumentos),
             "criada_em": pendencia.criada_em,
+            "valor": pendencia.valor_centavos,
         }
         with self._conexao() as conexao:
             conexao.execute(_GUARDAR_PENDENCIA, parametros)
@@ -253,7 +258,7 @@ class ConversasPostgres:
             return None
         with self._conexao() as conexao:
             linha = conexao.execute(_TOMAR_PENDENCIA, (id,)).fetchone()
-        return Pendencia(linha[0], linha[1], linha[2]) if linha else None
+        return Pendencia(linha[0], linha[1], linha[2], linha[3]) if linha else None
 
     def apagar_pendencias(self, antes_de: datetime) -> int:
         with self._conexao() as conexao:

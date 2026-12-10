@@ -63,6 +63,9 @@ class Pendencia:
     ferramenta: str
     argumentos: dict[str, str]
     criada_em: datetime
+    # O valor que a pergunta mostrou (só na cobrança). Não vai ao servidor: serve para conferir
+    # a resposta dele e avisar o cliente se o valor cobrado mudou.
+    valor_centavos: int | None = None
 
 
 class ConversasIndisponiveis(Exception):

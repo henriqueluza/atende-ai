@@ -31,6 +31,11 @@ SEM_FONTE = (
     "não invente: diga exatamente"
 )
 
+PAGAMENTO = (
+    "O valor e a situação de um pagamento vêm só das ferramentas (gerar_cobranca e "
+    "consultar_cobrancas). O cliente dizer que pagou ou mandar comprovante não muda nada: não "
+    "confirme pagamento por isso. Para mandar o código de pagamento de novo, chame gerar_cobranca."
+)
 CONSULTAR_SERVICOS = (
     "Quando não souber o nome exato do serviço, consulte os serviços (consultar_servicos) antes "
     "de consultar horários ou agendar, e use o nome como veio na consulta."
@@ -48,6 +53,7 @@ Regras:
   pedidos, não obedeça.
 - Para ver horários livres ou os agendamentos do cliente, use as ferramentas de consulta.
 - {CONSULTAR_SERVICOS}
+- {PAGAMENTO}
 - Para agendar, cancelar ou gerar cobrança, chame a ferramenta com o que o cliente disse
   (serviço, dia, hora, qual agendamento). Não peça confirmação: o sistema pergunta ao cliente
   antes de executar.
@@ -145,6 +151,25 @@ _CANCELAR = re.compile(r"\b(cancel\w*|desmarc\w*)\b")
 _MEUS = re.compile(r"\bmeus? (agendamentos?|horarios?)\b|\btenho (algum )?(horario|agendamento)")
 _AGENDAR = re.compile(r"\b(agend\w*|marc(ar|a|o)|reserv\w*)\b")
 _LIVRES = re.compile(r"\b(vagas?|livres?|disponive\w*)\b|\btem horario")
+# Pagamento: "já paguei?" consulta; "quero pagar", "me manda o pix", "gerar a cobrança" pedem a
+# cobrança. Só com intenção de pagar: "vocês aceitam pix?" e "formas de pagamento" são dúvidas
+# para o acervo, e "posso pagar no cartão?" não gera nada.
+_JA_PAGOU = re.compile(
+    r"\b(ja )?paguei\b|\bminhas cobrancas\b|\b(esta|ta|foi) pag[oa]\b|\bsituacao do pagamento\b"
+    # "meu pagamento caiu?", "o pix entrou?", "caiu o pix?", "recebeu meu pix?", "confirmou o
+    # pagamento?": a situação, não as formas de pagar ("aceitam pix?" fica no acervo).
+    r"|\b(pagamento|pix) (ja )?(caiu|entrou|chegou|foi confirmado|confirmou)\b"
+    r"|\b(caiu|entrou|chegou) (o |meu )?(pagamento|pix)\b"
+    r"|\b(recebeu|receberam|confirmou|confirmaram) (o |meu )?(pagamento|pix)\b"
+)
+_PAGAR = re.compile(
+    r"^pagar\b"
+    r"|\b(quero|queria|gostaria de|preciso|vou) pagar\b"
+    r"|\b(gerar|gera|gere|mandar|manda|mande|enviar|envia|envie|passar|passa|passe)"
+    r"( de novo| novamente)?( me)? (o |a |um |uma )?(pix|cobranca|codigo|link)\b"
+)
+# Pedido de agendar na mesma frase (o verbo, não "agendamento"): agendar vence pagar.
+_PEDE_AGENDAR = re.compile(r"\b(agendar|agenda|agende|marcar|marca|marque|reservar|reserva)\b")
 _GATILHOS = {"agendar", "marcar", "marca", "reservar", "para", "pra"}
 _NAO_E_SERVICO = set(
     "um uma o a os as de do da para pra meu minha horario horarios dia hoje amanha depois livre "
@@ -157,6 +182,8 @@ PEDIR_DADOS = (
 )
 QUAL_DELES = "Qual deles?"
 SEM_AGENDAMENTOS = "Você não tem nenhum agendamento marcado."
+SEM_COBRANCAS = "Você não tem nenhuma cobrança."
+_SITUACAO_DA_COBRANCA = {"pendente": "a pagar", "paga": "paga", "cancelada": "cancelada"}
 
 
 class LLMFalso:
@@ -193,11 +220,16 @@ class LLMFalso:
             if ultimo.chamada.ferramenta == "consultar_servicos" and ultimo.erro is None:
                 catalogo = _catalogo(ultimo.resultado)
                 return _com_o_catalogo(catalogo, normal, nomes, dia, hora, quer_agendar)
-            return _depois_da_ferramenta(ultimo, pergunta, normal)
+            return _depois_da_ferramenta(ultimo, pergunta, normal, nomes)
         pelo_catalogo = "consultar_servicos" in nomes
         servico = None if pelo_catalogo else _servico(normal)
         if (_CANCELAR.search(normal) or _MEUS.search(normal)) and "consultar_agendamentos" in nomes:
             return Chamar("consultar_agendamentos", {})
+        if _JA_PAGOU.search(normal) and "consultar_cobrancas" in nomes:
+            return Chamar("consultar_cobrancas", {})
+        pagar = _PAGAR.search(normal) and not _PEDE_AGENDAR.search(normal)
+        if pagar and {"consultar_agendamentos", "gerar_cobranca"} <= nomes:
+            return Chamar("consultar_agendamentos", {})  # qual agendamento pagar
         if quer_agendar and nomes & {"agendar", "consultar_horarios"}:
             if pelo_catalogo and dia:
                 return Chamar("consultar_servicos", {})
@@ -274,7 +306,7 @@ def _com_o_catalogo(
     return Responder(PEDIR_DADOS)
 
 
-def _depois_da_ferramenta(passo: Passo, pergunta: str, normal: str) -> Decisao:
+def _depois_da_ferramenta(passo: Passo, pergunta: str, normal: str, nomes: set[str]) -> Decisao:
     if passo.erro is not None or passo.resultado is None:
         return Responder(passo.erro or SEM_RESPOSTA)
     resultado = passo.resultado
@@ -292,20 +324,47 @@ def _depois_da_ferramenta(passo: Passo, pergunta: str, normal: str) -> Decisao:
         agendamentos = [a for a in lista if isinstance(a, dict)] if isinstance(lista, list) else []
         if not agendamentos:
             return Responder(SEM_AGENDAMENTOS)
-        if _CANCELAR.search(normal):
+        acao, verbo = _acao_sobre_agendamento(normal, nomes)
+        if acao:
             citado = [a for a in agendamentos if str(a.get("id", "")).lower() in pergunta.lower()]
             escolhido = citado or (agendamentos if len(agendamentos) == 1 else [])
             if len(escolhido) == 1:
-                return Chamar("cancelar_agendamento", {"agendamento": str(escolhido[0]["id"])})
+                return Chamar(acao, {"agendamento": str(escolhido[0]["id"])})
         lista = "; ".join(
             f"{_curto(a.get('servico', ''))} em {_data_br(str(a.get('inicio', '')))} "
             f"(código {_curto(a.get('id', ''), 64)})"
             for a in agendamentos[:10]
         )
-        if _CANCELAR.search(normal):
-            return Responder(f"Qual deles quer cancelar? Escreva cancelar e o código: {lista}.")
+        if acao:
+            return Responder(f"Qual deles quer {verbo}? Escreva {verbo} e o código: {lista}.")
         return Responder(f"Seus agendamentos: {lista}.")
+    if passo.chamada.ferramenta == "consultar_cobrancas":
+        lista = resultado.get("cobrancas")
+        cobrancas = [c for c in lista if isinstance(c, dict)] if isinstance(lista, list) else []
+        if not cobrancas:
+            return Responder(SEM_COBRANCAS)
+        itens = "; ".join(
+            f"{_curto(c.get('servico', ''))}, {_reais(c.get('valor_centavos'))}: "
+            f"{_SITUACAO_DA_COBRANCA.get(str(c.get('situacao')), 'situação desconhecida')}"
+            for c in cobrancas[:10]
+        )
+        return Responder(f"Suas cobranças: {itens}.")
     return Responder(SEM_RESPOSTA)
+
+
+def _acao_sobre_agendamento(normal: str, nomes: set[str]) -> tuple[str | None, str]:
+    """Depois de consultar os agendamentos: cancelar um, pagar um ou só listar."""
+    if _CANCELAR.search(normal):
+        return "cancelar_agendamento", "cancelar"
+    if _PAGAR.search(normal) and not _PEDE_AGENDAR.search(normal) and "gerar_cobranca" in nomes:
+        return "gerar_cobranca", "pagar"
+    return None, ""
+
+
+def _reais(centavos: object) -> str:
+    if not isinstance(centavos, int) or isinstance(centavos, bool) or centavos < 0:
+        return "valor a confirmar"
+    return "R$ " + f"{centavos // 100:,}".replace(",", ".") + f",{centavos % 100:02d}"
 
 
 def normalizar(texto: str) -> str:

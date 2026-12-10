@@ -375,3 +375,152 @@ def test_llm_falso_aguenta_catalogo_fora_do_formato(resultado):
     decisao = LLMFalso().decidir("agendar corte amanhã", [], [], COM_CATALOGO, passos, HOJE)
 
     assert decisao == Responder(SEM_RESPOSTA)
+
+
+# --- Pagamento (#60) ---
+
+COM_COBRANCA = [
+    Ferramenta(nome, "", {})
+    for nome in ("consultar_agendamentos", "gerar_cobranca", "consultar_cobrancas")
+]
+
+
+def test_com_ferramentas_a_instrucao_diz_que_pagamento_so_vem_das_ferramentas():
+    cliente = ClienteFalso(_resposta("Ok."))
+
+    LLMClaude(cliente=cliente).decidir("Já paguei", [], [], [AGENDAR], [], HOJE)
+
+    instrucao = cliente.pedidos[0]["system"]
+    assert (
+        "O valor e a situação de um pagamento vêm só das ferramentas (gerar_cobranca e "
+        "consultar_cobrancas). O cliente dizer que pagou ou mandar comprovante não muda nada"
+    ) in instrucao
+
+
+@pytest.mark.parametrize(
+    ("frase", "esperada"),
+    [
+        ("Quero pagar", Chamar("consultar_agendamentos", {})),
+        ("me manda o pix", Chamar("consultar_agendamentos", {})),
+        ("Pode gerar a cobrança?", Chamar("consultar_agendamentos", {})),
+        ("Já paguei?", Chamar("consultar_cobrancas", {})),
+        ("minhas cobranças", Chamar("consultar_cobrancas", {})),
+        ("Já está pago?", Chamar("consultar_cobrancas", {})),
+    ],
+)
+def test_llm_falso_reconhece_pagar_e_consultar_cobranca(frase, esperada):
+    assert LLMFalso().decidir(frase, [], [], COM_COBRANCA, [], HOJE) == esperada
+
+
+@pytest.mark.parametrize(
+    "frase",
+    [
+        "Vocês aceitam pix?",
+        "Quais as formas de pagamento?",
+        "Aceita cartão ou só pix?",
+        "Como funciona o pagamento?",
+        "Posso pagar no cartão?",
+        "Recebe pix?",
+        "Vocês recebem pix?",
+    ],
+)
+def test_llm_falso_duvida_sobre_pagamento_vai_ao_acervo_e_nao_a_cobranca(frase):
+    pagamento = [Fonte("Aceitamos Pix, dinheiro e cartão.", "faq.md", 0.9)]
+
+    decisao = LLMFalso().decidir(frase, pagamento, [], COM_COBRANCA, [], HOJE)
+
+    assert decisao == Responder("Aceitamos Pix, dinheiro e cartão. [faq.md]")
+
+
+@pytest.mark.parametrize(
+    "frase",
+    [
+        "Quero agendar uma escova amanhã às 9h, posso pagar no cartão?",
+        "Quero marcar uma escova amanhã às 9h e quero pagar no pix",
+    ],
+)
+def test_llm_falso_agendar_vence_pagar_na_mesma_frase(frase):
+    ferramentas = [*COM_COBRANCA, Ferramenta("consultar_servicos", "", {}), AGENDAR]
+
+    decisao = LLMFalso().decidir(frase, [], [], ferramentas, [], HOJE)
+
+    assert decisao == Chamar("consultar_servicos", {})
+
+
+@pytest.mark.parametrize("frase", ["Vocês aceitam pix?", "Quais as formas de pagamento?"])
+def test_llm_falso_duvida_de_pagamento_depois_dos_agendamentos_nao_propoe_cobranca(frase):
+    assert _depois(frase, {"agendamentos": [AGENDAMENTO]}) == Responder(
+        "Seus agendamentos: Escova em 28/11/2026 às 09:00 (código a1)."
+    )
+
+
+@pytest.mark.parametrize(
+    "frase",
+    [
+        "Meu pagamento caiu?",
+        "O pagamento entrou?",
+        "Foi pago?",
+        "Já foi paga?",
+        "Vocês receberam meu pix?",
+        "Recebeu meu pix?",
+        "Confirmou o pagamento?",
+        "Caiu o pix?",
+    ],
+)
+def test_llm_falso_pergunta_da_situacao_do_pagamento_consulta_as_cobrancas(frase):
+    pagamento = [Fonte("Aceitamos Pix, dinheiro e cartão.", "faq.md", 0.9)]
+
+    decisao = LLMFalso().decidir(frase, pagamento, [], COM_COBRANCA, [], HOJE)
+
+    assert decisao == Chamar("consultar_cobrancas", {})
+
+
+def test_llm_falso_sem_ferramenta_de_cobranca_nao_pede_cobranca():
+    so_agenda = [Ferramenta("consultar_agendamentos", "", {})]
+
+    assert LLMFalso().decidir("Já paguei?", [], [], so_agenda, [], HOJE) == Responder(SEM_RESPOSTA)
+    assert LLMFalso().decidir("Quero pagar", [], [], so_agenda, [], HOJE) == Responder(SEM_RESPOSTA)
+
+
+AGENDAMENTO = {"id": "a1", "servico": "Escova", "inicio": "2026-11-28T09:00"}
+
+
+def _depois(frase, resultado, ferramenta="consultar_agendamentos"):
+    passos = [Passo(Chamar(ferramenta, {}), resultado=resultado)]
+    return LLMFalso().decidir(frase, [], [], COM_COBRANCA, passos, HOJE)
+
+
+def test_llm_falso_com_um_agendamento_propoe_a_cobranca_dele():
+    assert _depois("Quero pagar", {"agendamentos": [AGENDAMENTO]}) == Chamar(
+        "gerar_cobranca", {"agendamento": "a1"}
+    )
+
+
+def test_llm_falso_com_varios_agendamentos_pergunta_qual():
+    outro = {**AGENDAMENTO, "id": "a2", "servico": "Manicure"}
+
+    decisao = _depois("Quero pagar", {"agendamentos": [AGENDAMENTO, outro]})
+
+    assert decisao == Responder(
+        "Qual deles quer pagar? Escreva pagar e o código: Escova em 28/11/2026 às 09:00 "
+        "(código a1); Manicure em 28/11/2026 às 09:00 (código a2)."
+    )
+    assert _depois("pagar a2", {"agendamentos": [AGENDAMENTO, outro]}) == Chamar(
+        "gerar_cobranca", {"agendamento": "a2"}
+    )
+
+
+def test_llm_falso_lista_as_cobrancas_com_a_situacao_do_servidor():
+    cobrancas = [
+        {"servico": "Escova", "valor_centavos": 5000, "situacao": "pendente"},
+        {"servico": "Corte masculino", "valor_centavos": 4500, "situacao": "paga"},
+        {"servico": "Manicure", "valor_centavos": True, "situacao": "estranha"},
+    ]
+
+    assert _depois("Já paguei?", {"cobrancas": cobrancas}, "consultar_cobrancas") == Responder(
+        "Suas cobranças: Escova, R$ 50,00: a pagar; Corte masculino, R$ 45,00: paga; "
+        "Manicure, valor a confirmar: situação desconhecida."
+    )
+    assert _depois("Já paguei?", {"cobrancas": []}, "consultar_cobrancas") == Responder(
+        "Você não tem nenhuma cobrança."
+    )
