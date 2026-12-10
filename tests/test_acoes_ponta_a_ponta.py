@@ -10,6 +10,7 @@ entre o agente e o servidor quebre aqui. A equipe vê o registro da ação pelo 
 import hashlib
 import hmac
 import json
+import secrets
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -27,9 +28,10 @@ from agent.llm import LLMFalso
 from agent.servico import criar_app as criar_servico
 from agent.whatsapp import criar_app as criar_webhook
 from fastapi.testclient import TestClient
-from mcp_server import ferramentas_agenda
+from mcp_server import ferramentas_agenda, ferramentas_cobranca
 from mcp_server.agenda import Agenda, AgendaMemoria, Limites
 from mcp_server.catalogo import ler_catalogo
+from mcp_server.cobranca import Cobrancas, PagamentoFalso
 
 EXEMPLOS = Path(__file__).parent.parent / "exemplos"
 WHATSAPP = WhatsApp("106540352242922", "token", "segredo-de-teste", "verificacao-de-teste", "v23.0")
@@ -48,14 +50,26 @@ class Relogio:
 
 
 class Salao:
-    def __init__(self, sistema, conversas, como_equipe, agenda_real: bool = False) -> None:
+    def __init__(
+        self,
+        sistema,
+        conversas,
+        como_equipe,
+        agenda_real: bool = False,
+        cobranca_real: bool = False,
+    ) -> None:
         self.canal = CanalFalso()
         relogio = Relogio()
         if agenda_real:
             catalogo = ler_catalogo(EXEMPLOS / "servicos.toml")
             fuso = ZoneInfo("America/Sao_Paulo")
-            self.agenda = Agenda(catalogo, AgendaMemoria(), fuso, Limites(), lambda: relogio.agora)
+            self.armazem = AgendaMemoria()
+            self.agenda = Agenda(catalogo, self.armazem, fuso, Limites(), lambda: relogio.agora)
             ferramentas_agenda.registrar(sistema.mcp, self.agenda)
+            if cobranca_real:  # a cobrança do servidor MCP (#59), com o provedor falso
+                segredo = secrets.token_urlsafe(32)  # da notificação, que aqui não é usada
+                self.cobrancas = Cobrancas(self.agenda, self.armazem, PagamentoFalso(), segredo)
+                ferramentas_cobranca.registrar(sistema.mcp, self.cobrancas)
         else:
             self.agenda = AgendaFalsa()
             self.agenda.instalar(sistema.mcp)  # as ferramentas de agenda no servidor MCP
@@ -115,6 +129,13 @@ def salao_real(sistema, request, como_equipe) -> Salao:
     """O salão com a agenda do servidor MCP de verdade (a do PR #54), em memória."""
     ingerir(EXEMPLOS / "faq-salao.md", "publico", sistema.core_api)
     return Salao(sistema, _conversas(request), como_equipe, agenda_real=True)
+
+
+@pytest.fixture
+def salao_com_cobranca(sistema, request, como_equipe) -> Salao:
+    """A agenda e a cobrança do servidor MCP de verdade (PRs #54 e #59), em memória."""
+    ingerir(EXEMPLOS / "faq-salao.md", "publico", sistema.core_api)
+    return Salao(sistema, _conversas(request), como_equipe, agenda_real=True, cobranca_real=True)
 
 
 def test_cliente_pergunta_horario_agenda_confirma_e_a_equipe_ve_o_registro(salao):
@@ -246,3 +267,73 @@ def test_duvida_sobre_pagamento_responde_pela_faq_e_nao_gera_cobranca(salao, fra
     assert salao.agenda.acoes() == []
     salao.cliente("sim")  # sem pendência, "sim" não executa nada
     assert salao.agenda.acoes() == []
+
+
+# --- Cobrança de verdade do servidor MCP (#59) ---
+
+
+def test_cobranca_real_paga_pelo_pix_e_cancelamento_vai_para_a_equipe(salao_com_cobranca):
+    salao = salao_com_cobranca
+    _, faq = salao.cliente("Vocês aceitam pix?")
+    assert faq.startswith("Aceitamos Pix, dinheiro e cartão")
+
+    assert salao.cliente("Quero agendar um corte masculino amanhã às 14h") == [
+        f"Confirma Corte masculino em 28/11/2026 às 14:00? {RESPONDA}"
+    ]
+    salao.cliente("Sim")
+    [conversa] = salao.equipe.get("/conversas").json()["conversas"]
+
+    pergunta = (
+        "Posso gerar o Pix de R$ 45,00 para pagar Corte masculino de 28/11/2026 às 14:00? "
+        f"{RESPONDA}"
+    )
+    assert salao.cliente("Quero pagar") == [pergunta]
+    assert salao.cobrancas.do_cliente(conversa["id"]) == []  # nada antes do "sim"
+
+    [codigo] = salao.cliente("Sim")
+    [cobranca] = salao.cobrancas.do_cliente(conversa["id"])
+    pix = cobranca.pix_copia_e_cola
+    assert codigo == f"Pronto! Para pagar R$ 45,00, use este Pix copia e cola:\n{pix}"
+
+    # Pedir de novo devolve a mesma cobrança e o mesmo código.
+    assert salao.cliente("Quero pagar") == [pergunta]
+    assert salao.cliente("Sim") == [codigo]
+    assert [c.id for c in salao.cobrancas.do_cliente(conversa["id"])] == [cobranca.id]
+
+    # O código não fica no histórico nem sai pela rota da equipe.
+    historico = salao.equipe.get(f"/conversas/{conversa['id']}").json()["mensagens"]
+    textos = [mensagem["texto"] for mensagem in historico]
+    assert not any(pix in texto for texto in textos)
+    assert any("[código Pix enviado ao cliente; não fica guardado]" in t for t in textos)
+    agenda = salao.equipe.get(f"/conversas/{conversa['id']}/agenda")
+    assert agenda.status_code == 200 and pix not in agenda.text
+    [vista] = agenda.json()["cobrancas"]
+    assert (vista["valor_centavos"], vista["situacao"]) == (4500, "pendente")
+
+    # A notificação do provedor chega: a cobrança fica paga.
+    salao.armazem.registrar_pagamento(cobranca.id, None, salao.agenda.agora())
+    assert salao.cliente("Meu pagamento caiu?") == [
+        "Suas cobranças: Corte masculino, R$ 45,00: paga."
+    ]
+    assert salao.cliente("Quero pagar") == ["Este agendamento já está pago."]
+
+    # Cancelar o horário pago avisa da devolução e passa a conversa à equipe.
+    assert salao.cliente("Quero cancelar meu agendamento") == [
+        "Confirma o cancelamento de Corte masculino de 28/11/2026 às 14:00? Esse horário já "
+        f"está pago; a equipe combina a devolução com você. {RESPONDA}"
+    ]
+    assert salao.cliente("Sim") == [
+        "Pronto, o agendamento foi cancelado. Como ele já estava pago (R$ 45,00), chamei uma "
+        "pessoa da equipe para combinar a devolução com você. Ela responde por aqui assim que "
+        "puder."
+    ]
+    mensagens = salao.equipe.get(f"/conversas/{conversa['id']}").json()["mensagens"]
+    assert mensagens[-2]["autor"] == "sistema"
+    assert mensagens[-2]["texto"].endswith(f"; cobrança paga {cobranca.id}: devolução a combinar.")
+    [conversa] = salao.equipe.get("/conversas").json()["conversas"]
+    assert conversa["situacao"] == "aguardando_humano"
+
+    agenda = salao.equipe.get(f"/conversas/{conversa['id']}/agenda").json()
+    assert agenda["agendamentos"] == []
+    [vista] = agenda["cobrancas"]
+    assert (vista["id"], vista["situacao"]) == (cobranca.id, "paga")
