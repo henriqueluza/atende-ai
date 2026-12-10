@@ -2,7 +2,12 @@
 import { ehTexto, formatoDe } from './formatos';
 import {
   ErroDoServidor,
+  type AgendaDaConversa,
   type ArquivoDaConversa,
+  type CobrancaDoCliente,
+  type HorarioDoCliente,
+  type SituacaoDaCobranca,
+  type SituacaoDoHorario,
   type AutorDaMensagem,
   type Avaliacao,
   type Conversa,
@@ -126,6 +131,96 @@ export function lerConversa(bruto: unknown): Conversa | null {
   };
 }
 
+const SITUACOES_DO_HORARIO: SituacaoDoHorario[] = ['marcado', 'cancelado'];
+const SITUACOES_DA_COBRANCA: SituacaoDaCobranca[] = ['pendente', 'paga', 'cancelada'];
+/** Como o servidor MCP devolve: AAAA-MM-DDTHH:MM, no fuso do negócio, sem segundos nem fuso. */
+const HORARIO = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
+const LIMITE_DO_ID = 100;
+const LIMITE_DO_SERVICO = 120;
+/** Teto de sanidade para uma cobrança (R$ 1 milhão): acima disso, é dado corrompido. */
+const VALOR_MAXIMO_CENTAVOS = 100_000_000;
+
+/** Um horário de relógio que existe de verdade (sem 31 de fevereiro nem 25h). */
+export function horarioValido(texto: unknown): texto is string {
+  if (typeof texto !== 'string') return false;
+  const partes = HORARIO.exec(texto);
+  if (!partes) return false;
+  const [ano, mes, dia, hora, minuto] = partes.slice(1).map(Number);
+  const data = new Date(Date.UTC(ano, mes - 1, dia));
+  return data.getUTCMonth() === mes - 1 && data.getUTCDate() === dia && hora < 24 && minuto < 60;
+}
+
+const idValido = (valor: unknown): valor is string =>
+  typeof valor === 'string' && valor.length > 0 && valor.length <= LIMITE_DO_ID;
+const servicoValido = (valor: unknown): valor is string =>
+  typeof valor === 'string' && valor.trim().length > 0 && valor.length <= LIMITE_DO_SERVICO;
+
+export function lerHorario(bruto: unknown): HorarioDoCliente | null {
+  const h = objeto(bruto);
+  if (!h || !idValido(h.id) || !servicoValido(h.servico)) return null;
+  if (!horarioValido(h.inicio) || !horarioValido(h.fim) || h.fim < h.inicio) return null;
+  if (!SITUACOES_DO_HORARIO.includes(h.situacao as SituacaoDoHorario)) return null;
+  return { id: h.id, servico: h.servico, inicio: h.inicio, fim: h.fim, situacao: h.situacao as SituacaoDoHorario };
+}
+
+/** Só os campos do contrato: o que mais vier (um código de pagamento, por exemplo) fica de fora. */
+export function lerCobranca(bruto: unknown): CobrancaDoCliente | null {
+  const c = objeto(bruto);
+  if (!c || !idValido(c.id) || !servicoValido(c.servico)) return null;
+  if (c.agendamento !== undefined && c.agendamento !== null && !idValido(c.agendamento)) return null;
+  const valor = c.valor_centavos;
+  if (typeof valor !== 'number' || !Number.isSafeInteger(valor) || valor < 0 || valor > VALOR_MAXIMO_CENTAVOS) return null;
+  if (!SITUACOES_DA_COBRANCA.includes(c.situacao as SituacaoDaCobranca)) return null;
+  return {
+    id: c.id,
+    agendamento: typeof c.agendamento === 'string' ? c.agendamento : null,
+    servico: c.servico,
+    valorCentavos: valor,
+    situacao: c.situacao as SituacaoDaCobranca,
+    // Campos que cresceram no contrato: fora dele (ou ausentes, em servidor antigo) viram null,
+    // sem descartar a cobrança. null nunca é lido como "cancelado".
+    inicio: horarioValido(c.inicio) ? c.inicio : null,
+    agendamentoSituacao: SITUACOES_DO_HORARIO.includes(c.agendamento_situacao as SituacaoDoHorario)
+      ? (c.agendamento_situacao as SituacaoDoHorario)
+      : null,
+  };
+}
+
+/** Teto de cada lista da agenda: mais que isso numa conversa é dado corrompido ou abuso, e travaria a tela. */
+export const LIMITE_DA_LISTA_DA_AGENDA = 200;
+
+/** Lê item a item, descarta o que está fora do contrato e o id repetido (fica o primeiro), e para no teto. */
+function lerLista<T extends { id: string }>(brutos: unknown[], ler: (bruto: unknown) => T | null): T[] {
+  const vistos = new Set<string>();
+  const lidos: T[] = [];
+  for (const bruto of brutos) {
+    if (lidos.length >= LIMITE_DA_LISTA_DA_AGENDA) break;
+    const item = ler(bruto);
+    if (!item || vistos.has(item.id)) continue;
+    vistos.add(item.id);
+    lidos.push(item);
+  }
+  return lidos;
+}
+
+/**
+ * A resposta de GET /conversas/{id}/agenda. Sem `disponivel` booleano ou sem as duas listas, a
+ * resposta inteira está fora do contrato (null). Item fora do contrato é descartado sozinho, assim
+ * como id repetido; cada lista para em LIMITE_DA_LISTA_DA_AGENDA itens.
+ * Com `disponivel: false`, nada das listas é aproveitado: a tela não mostra dado que não deveria vir.
+ */
+export function lerAgenda(bruto: unknown): AgendaDaConversa | null {
+  const a = objeto(bruto);
+  if (!a || typeof a.disponivel !== 'boolean') return null;
+  if (!Array.isArray(a.agendamentos) || !Array.isArray(a.cobrancas)) return null;
+  if (!a.disponivel) return { disponivel: false, agendamentos: [], cobrancas: [] };
+  return {
+    disponivel: true,
+    agendamentos: lerLista(a.agendamentos, lerHorario),
+    cobrancas: lerLista(a.cobrancas, lerCobranca),
+  };
+}
+
 const foraDoContrato = () => new ErroDoServidor('erro', 'O servidor respondeu fora do contrato.');
 
 export function criarServidorReal(ponte: Ponte): Servidor {
@@ -229,6 +324,14 @@ export function criarServidorReal(ponte: Ponte): Servidor {
       if (dados?.salvo === true && typeof dados.nome === 'string') return { situacao: 'salvo', nome: dados.nome };
       if (dados?.salvo === false) return { situacao: 'cancelado' };
       throw foraDoContrato();
+    },
+
+    async agendaDaConversa(id) {
+      // O processo principal confere de novo; aqui só evita um pedido que já se sabe inválido.
+      if (!UUID.test(id)) throw new ErroDoServidor('invalido', 'Identificador de conversa inválido.');
+      const agenda = lerAgenda(await chamar('agendaDaConversa', id));
+      if (!agenda) throw foraDoContrato();
+      return agenda;
     },
 
     async avaliacao() {

@@ -140,6 +140,49 @@ export interface Conversa extends Omit<ResumoDaConversa, 'mensagens' | 'ultimaMe
   arquivos: ArquivoDaConversa[];
 }
 
+/** Situação de um horário na agenda do negócio. */
+export type SituacaoDoHorario = 'marcado' | 'cancelado';
+/** Situação de uma cobrança. Só vira "paga" quando o provedor avisa (ADR 0012). */
+export type SituacaoDaCobranca = 'pendente' | 'paga' | 'cancelada';
+
+/** Um horário do cliente desta conversa. O servidor só manda os futuros e marcados. Somente leitura. */
+export interface HorarioDoCliente {
+  id: string;
+  servico: string;
+  /** AAAA-MM-DDTHH:MM, no fuso do negócio (sem fuso no texto: é a hora do relógio da parede). */
+  inicio: string;
+  fim: string;
+  situacao: SituacaoDoHorario;
+}
+
+/** Uma cobrança do cliente. O código de pagamento (Pix copia-e-cola) não vem para a equipe. */
+export interface CobrancaDoCliente {
+  id: string;
+  /** Id do horário a que a cobrança se refere, quando há. */
+  agendamento: string | null;
+  servico: string;
+  /** Em centavos, sempre inteiro. */
+  valorCentavos: number;
+  situacao: SituacaoDaCobranca;
+  /**
+   * Início do horário da cobrança (AAAA-MM-DDTHH:MM, fuso do negócio), mesmo que ele não esteja
+   * na lista de horários (cancelado ou já passado). null: servidor que ainda não manda o campo.
+   */
+  inicio: string | null;
+  /** Situação do horário da cobrança. null: servidor que ainda não manda o campo (não se afirma nada). */
+  agendamentoSituacao: SituacaoDoHorario | null;
+}
+
+/**
+ * Horários e cobranças da conversa. `disponivel` é false quando o servidor de ferramentas não
+ * oferece agenda (instalação sem catálogo): aí as listas vêm vazias e a tela diz isso.
+ */
+export interface AgendaDaConversa {
+  disponivel: boolean;
+  agendamentos: HorarioDoCliente[];
+  cobrancas: CobrancaDoCliente[];
+}
+
 export interface Saude {
   coreApi: EstadoServico;
   mcp: EstadoServico;
@@ -183,6 +226,8 @@ export interface Servidor {
   excluirConversa(id: string): Promise<void>;
   /** Pergunta onde salvar e grava o arquivo do cliente. O conteúdo nunca chega à tela. */
   salvarArquivo(conversa: string, arquivo: string): Promise<ResultadoDoSalvar>;
+  /** Horários e cobranças do cliente desta conversa. Só leitura: a equipe não marca nem cancela por aqui. */
+  agendaDaConversa(id: string): Promise<AgendaDaConversa>;
   avaliacao(): Promise<Avaliacao>;
   /** Repete o último conjunto de perguntas contra o acervo de agora. */
   rodarAvaliacao(): Promise<void>;

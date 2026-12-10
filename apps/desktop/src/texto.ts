@@ -71,3 +71,47 @@ export function quandoCurto(iso: string, agora = new Date()): string {
   if (Number.isNaN(data.getTime())) return '–';
   return mesmoDia(data, agora) ? hora.format(data) : diaDe(iso, agora);
 }
+
+const moeda = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+
+/** "R$ 160,00". O valor chega em centavos inteiros: nada de conta com fração de real. */
+export const reais = (centavos: number) => moeda.format(centavos / 100);
+
+// Horários da agenda chegam como "AAAA-MM-DDTHH:MM" no fuso do negócio, sem fuso no texto.
+// São lidos como relógio de parede, em UTC, para nunca serem convertidos para o fuso da máquina.
+const DO_HORARIO = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
+const diaDaSemana = new Intl.DateTimeFormat('pt-BR', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const diaDaSemanaComAno = new Intl.DateTimeFormat('pt-BR', {
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+
+function partesDoHorario(texto: string) {
+  const partes = DO_HORARIO.exec(texto);
+  if (!partes) return null;
+  const [ano, mes, dia] = partes.slice(1, 4).map(Number);
+  return { data: new Date(Date.UTC(ano, mes - 1, dia)), ano, hora: `${partes[4]}:${partes[5]}` };
+}
+
+/** "qui., 10 de dez." (com o ano se não for o ano corrente). */
+export function diaDoHorario(texto: string, agora = new Date()): string {
+  const partes = partesDoHorario(texto);
+  if (!partes) return '–';
+  const dia = partes.ano === agora.getFullYear() ? diaDaSemana : diaDaSemanaComAno;
+  return dia.format(partes.data);
+}
+
+/** "15:00": só a hora de início, como chega (sem conversão de fuso). */
+export function horaDoHorario(texto: string): string {
+  return partesDoHorario(texto)?.hora ?? '–';
+}
+
+/** "10:00 às 12:00" (um traço se algum dos dois não for horário). */
+export function faixaDoHorario(inicio: string, fim: string): string {
+  const de = partesDoHorario(inicio);
+  const ate = partesDoHorario(fim);
+  return de && ate ? `${de.hora} às ${ate.hora}` : '–';
+}

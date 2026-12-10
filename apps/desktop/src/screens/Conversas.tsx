@@ -13,6 +13,7 @@ import { Menu } from '../components/Menu';
 import { andamentosDaConversa, emAndamento } from '../api/salvamentos';
 import { irPara, mensagemDe, useApp, useAtualizacao, useSalvamentos } from '../contexto';
 import { diaDe, horaDe, plural, quandoCurto, score, partesDoTrecho } from '../texto';
+import { HorariosECobrancas, INTERVALO_DA_AGENDA, mesmaAgenda } from './AgendaDaConversa';
 import { ApagarConversa } from './ApagarConversa';
 import { ArquivosDaConversa } from './ArquivosDaConversa';
 
@@ -187,6 +188,12 @@ function Atendimento({
 }) {
   const { servidor, avisar, salvamentos } = useApp();
   const detalhe = useAtualizacao(() => servidor.detalharConversa(id), [servidor, id], { igual: mesmaConversa });
+  // Mais devagar que a conversa (cada leitura custa chamadas ao servidor de ferramentas); sem
+  // mudança, não redesenha (foco, texto e rolagem ficam).
+  const agenda = useAtualizacao(() => servidor.agendaDaConversa(id), [servidor, id], {
+    intervalo: INTERVALO_DA_AGENDA,
+    igual: mesmaAgenda,
+  });
   const todosOsSalvamentos = useSalvamentos();
   const andamentos = useMemo(() => andamentosDaConversa(todosOsSalvamentos, id), [todosOsSalvamentos, id]);
   const [apagando, definirApagando] = useState(false);
@@ -281,6 +288,7 @@ function Atendimento({
       </div>
 
       {detalhe.erro && <AvisoDeConexao ultimaVez={detalhe.ultimaVez} />}
+      <HorariosECobrancas conversa={id} agenda={agenda.dados} erro={agenda.erro} semConexao={detalhe.erro !== null} />
       <ArquivosDaConversa
         conversa={id}
         arquivos={conversa.arquivos}
@@ -347,6 +355,18 @@ function Fio({
     }
     antes.current = { id, total: mensagens.length };
   }, [id, mensagens.length, irAoFim]);
+
+  // Os blocos acima do histórico (agenda, arquivos) podem crescer ou encolher numa atualização:
+  // quem estava lendo o fim continua no fim; quem estava mais acima fica onde estava.
+  useEffect(() => {
+    const el = rolagem.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observador = new ResizeObserver(() => {
+      if (noFim.current) el.scrollTop = el.scrollHeight;
+    });
+    observador.observe(el);
+    return () => observador.disconnect();
+  }, []);
 
   function descer() {
     const el = rolagem.current;
