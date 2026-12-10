@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from core_api.autenticacao import tokens_do_ambiente
+from mcp_server.autenticacao import token_do_ambiente
 
 _ARQUIVO = Path(__file__).parent.parent / "infra" / "gerar_tokens.py"
 _spec = importlib.util.spec_from_file_location("gerar_tokens", _ARQUIVO)
@@ -57,6 +58,32 @@ def test_nao_troca_token_que_ja_existe_nem_mexe_no_resto(pasta):
     assert valores["OUTRA"] == "1" and "# meu comentário" in primeira
     assert len(valores["CORE_API_TOKEN_BUSCA"]) >= 32
     assert env.read_text(encoding="utf-8") == primeira  # rodar de novo não muda nada
+
+
+def test_segredo_da_notificacao_sai_como_o_servidor_mcp_exige(pasta, capsys):
+    """O servidor MCP com a agenda não sobe sem ele: >= 32 caracteres e diferente dos tokens."""
+    env = pasta / ".env"
+
+    gerar_tokens.main(["--env", str(env)])
+
+    valores = _ler(env)
+    segredo = token_do_ambiente("PAGAMENTO_SEGREDO", valores)  # não levanta
+    tokens = {valores[v] for v in gerar_tokens.VARIAVEIS if v != "PAGAMENTO_SEGREDO"}
+    assert segredo not in tokens
+    assert segredo not in capsys.readouterr().out
+
+
+def test_segredo_da_notificacao_so_muda_no_trocar(pasta):
+    env = pasta / ".env"
+    gerar_tokens.main(["--env", str(env)])
+    antes = _ler(env)["PAGAMENTO_SEGREDO"]
+
+    gerar_tokens.main(["--env", str(env)])
+    mantido = _ler(env)["PAGAMENTO_SEGREDO"]
+    gerar_tokens.main(["--env", str(env), "--trocar"])
+
+    assert mantido == antes
+    assert _ler(env)["PAGAMENTO_SEGREDO"] != antes
 
 
 @pytest.mark.parametrize("exemplo", ["POSTGRES_USER=atende\nPOSTGRES_PASSWORD=\n", "OUTRA=1\n", ""])

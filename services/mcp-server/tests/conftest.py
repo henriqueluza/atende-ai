@@ -1,3 +1,4 @@
+import secrets
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -7,6 +8,7 @@ import pytest
 from mcp_server.agenda import Agenda, AgendaMemoria, Limites
 from mcp_server.agenda_postgres import AgendaPostgres
 from mcp_server.catalogo import ler_catalogo
+from mcp_server.cobranca import Cobrancas, PagamentoFalso
 
 FUSO = ZoneInfo("America/Sao_Paulo")
 # Uma terça-feira, dia de funcionamento no catálogo de exemplo. Os testes não dependem do dia
@@ -37,6 +39,9 @@ VARIAVEIS_DA_AGENDA = (
     "NEGOCIO_FUSO",
     "AGENDA_DIAS_ADIANTE",
     "AGENDA_MAXIMO_POR_CLIENTE",
+    "PAGAMENTO_PROVIDER",
+    "PAGAMENTO_SEGREDO",
+    "COBRANCA_MAXIMA",
 )
 
 
@@ -70,3 +75,22 @@ def provedor(request):
 @pytest.fixture
 def agenda(provedor, relogio) -> Agenda:
     return Agenda(ler_catalogo(CATALOGO_DE_EXEMPLO), provedor, FUSO, Limites(), relogio)
+
+
+@pytest.fixture(scope="session")
+def segredo_do_pagamento() -> str:
+    """Sorteado a cada execução, como os tokens: nenhum valor fixo no repositório."""
+    return secrets.token_urlsafe(32)
+
+
+@pytest.fixture
+def cobrancas(agenda, segredo_do_pagamento) -> Cobrancas:
+    """As cobranças sobre a mesma agenda (memória e Postgres), com o relógio da notificação
+    parado no mesmo instante que o da agenda."""
+    return Cobrancas(
+        agenda,
+        agenda.provedor,
+        PagamentoFalso(),
+        segredo_do_pagamento,
+        relogio_da_notificacao=lambda: agenda.agora().timestamp(),
+    )

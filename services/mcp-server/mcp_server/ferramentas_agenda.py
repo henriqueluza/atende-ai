@@ -119,7 +119,7 @@ def registrar(servidor: MCPServer, agenda: Agenda) -> None:
         )
     )
     async def consultar_horarios(servico: NomeDoServico, dia: Dia) -> RespostaHorarios:
-        encontrado, livres = await _executar(
+        encontrado, livres = await executar(
             "consultar_horarios", agenda.horarios_livres, servico, date.fromisoformat(dia)
         )
         return RespostaHorarios(
@@ -130,7 +130,7 @@ def registrar(servidor: MCPServer, agenda: Agenda) -> None:
 
     @servidor.tool(description="Lista os horários futuros marcados por este cliente. Só consulta.")
     async def consultar_agendamentos(cliente: Cliente) -> RespostaAgendamentos:
-        encontrados = await _executar("consultar_agendamentos", agenda.agendamentos, cliente)
+        encontrados = await executar("consultar_agendamentos", agenda.agendamentos, cliente)
         return RespostaAgendamentos(agendamentos=[_agendamento(a) for a in encontrados])
 
     @servidor.tool(
@@ -143,7 +143,7 @@ def registrar(servidor: MCPServer, agenda: Agenda) -> None:
         cliente: Cliente, servico: NomeDoServico, inicio: Inicio
     ) -> RespostaAgendamento:
         quando = datetime.strptime(inicio, _FORMATO_DO_HORARIO)
-        marcado = await _executar("agendar", agenda.agendar, cliente, servico, quando)
+        marcado = await executar("agendar", agenda.agendar, cliente, servico, quando)
         return RespostaAgendamento(agendamento=_agendamento(marcado))
 
     @servidor.tool(
@@ -155,11 +155,11 @@ def registrar(servidor: MCPServer, agenda: Agenda) -> None:
     async def cancelar_agendamento(
         cliente: Cliente, agendamento: IdDoAgendamento
     ) -> RespostaAgendamento:
-        cancelado = await _executar("cancelar_agendamento", agenda.cancelar, cliente, agendamento)
+        cancelado = await executar("cancelar_agendamento", agenda.cancelar, cliente, agendamento)
         return RespostaAgendamento(agendamento=_agendamento(cancelado))
 
 
-async def _executar[T](ferramenta: str, funcao: Callable[..., T], *argumentos: object) -> T:
+async def executar[T](ferramenta: str, funcao: Callable[..., T], *argumentos: object) -> T:
     """Roda a operação fora do laço de eventos (o banco é síncrono) e traduz os erros."""
     try:
         return await anyio.to_thread.run_sync(functools.partial(funcao, *argumentos))
