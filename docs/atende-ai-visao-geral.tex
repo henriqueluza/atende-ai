@@ -103,19 +103,16 @@ todas testadas, garantem isso.
 % ------------------------------------------------------------ 3
 \section{As quatro etapas}
 
-{\small
-\rowcolors{2}{white}{panel}
-\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{3.3cm}}
-\rowcolor{accent}
-\color{white}\bfseries Etapa & \color{white}\bfseries O que foi feito & \color{white}\bfseries Estado \\
-\midrule
-\textbf{1} · Esqueleto e contrato MCP & Documento indexado e respondido no terminal, com fonte. & Concluída \\
-\textbf{2} · Núcleo de conhecimento & PDF, OCR, busca híbrida, avaliação no CI, app de desktop. & Concluída \\
-\textbf{3} · Agente no WhatsApp & WhatsApp, histórico, transferência para humano, LGPD. & Com canal falso \\
-\textbf{4} · Ações pela conversa & Agenda e Pix via MCP, arquivos do cliente. & Com provedores falsos \\
-\bottomrule
-\end{tabularx}
-}
+\begin{description}[style=nextline,leftmargin=1.2em,itemsep=0.45em,font=\normalfont\bfseries]
+  \item[Etapa 1 · Esqueleto e contrato MCP]
+    Documento indexado e respondido no terminal, com fonte. \nota{Concluída.}
+  \item[Etapa 2 · Núcleo de conhecimento]
+    PDF, OCR, busca híbrida, avaliação no CI e app de desktop. \nota{Concluída.}
+  \item[Etapa 3 · Agente no WhatsApp]
+    WhatsApp, histórico, transferência para humano e LGPD. \nota{Feita com canal falso.}
+  \item[Etapa 4 · Ações pela conversa]
+    Agenda e Pix via MCP, arquivos enviados pelo cliente. \nota{Feita com provedores falsos.}
+\end{description}
 
 % ------------------------------------------------------------ 4
 \newpage
@@ -211,22 +208,14 @@ Em destaque (fundo cinza e borda grossa), o contrato MCP, a fronteira entre as d
 \newpage
 \section{As partes principais}
 
-{\small
-\rowcolors{2}{white}{panel}
-\renewcommand{\arraystretch}{1.25}
-\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.9cm}>{\raggedright\arraybackslash}X}
-\rowcolor{accent}
-\color{white}\bfseries Parte & \color{white}\bfseries O que faz \\
-\midrule
-\cod{services/core-api} & Acervo: envio de documentos, extração (PDF e OCR), trechos, embeddings e busca híbrida. \\
-\cod{services/mcp-server} & Ferramentas do atendente: busca, agenda e cobrança Pix. \\
-\cod{services/agent} & O atendente: CLI, serviço HTTP da equipe e webhook do WhatsApp. \\
-\cod{apps/desktop} & App da equipe (Electron): acervo, teste do atendente e conversas. \\
-\cod{ml/avaliacao} & Mede a busca e as travas das ações; reprova o PR se piorar. \\
-\cod{infra} · \cod{tests} · \cod{docs} & Docker e tokens, testes de integração, ADRs e LGPD. \\
-\bottomrule
-\end{tabularx}
-}
+\begin{description}[style=nextline,leftmargin=1.2em,itemsep=0.45em,font=\normalfont\bfseries\ttfamily]
+  \item[services/core-api] Acervo: envio de documentos, extração (PDF e OCR), trechos, embeddings e busca híbrida.
+  \item[services/mcp-server] Ferramentas do atendente: busca, agenda e cobrança Pix.
+  \item[services/agent] O atendente: CLI, serviço HTTP da equipe e webhook do WhatsApp.
+  \item[apps/desktop] App da equipe (Electron): acervo, teste do atendente e conversas.
+  \item[ml/avaliacao] Mede a busca e as travas das ações; reprova o PR se piorar.
+  \item[infra, tests, docs] Docker e tokens, testes de integração, ADRs e LGPD.
+\end{description}
 
 % ------------------------------------------------------------ 6
 \section{O que ficou faltando}
