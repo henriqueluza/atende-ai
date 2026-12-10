@@ -214,6 +214,26 @@ async def test_horario_que_ja_passou_continua_com_inicio_e_marcado(cliente_mcp, 
 
 
 @pytest.mark.anyio
+async def test_pedir_de_novo_traz_o_horario_de_cada_cobranca(cliente_mcp, agenda):
+    """Três horários do mesmo cliente: gerar_cobranca de novo devolve, para cada um, o início do
+    próprio agendamento (a junção é pelo agendamento, não pelo cliente)."""
+    horarios = {hora: _marcar(agenda, hora=hora) for hora in (10, 13, 16)}
+    for agendamento in horarios.values():
+        await _chamar(cliente_mcp, "gerar_cobranca", cliente=CLIENTE_A, agendamento=agendamento)
+
+    for hora, agendamento in horarios.items():
+        de_novo = await _chamar(
+            cliente_mcp, "gerar_cobranca", cliente=CLIENTE_A, agendamento=agendamento
+        )
+        cobranca = de_novo.structured_content["cobranca"]
+        assert cobranca["agendamento"] == agendamento
+        assert (cobranca["inicio"], cobranca["agendamento_situacao"]) == (
+            f"2027-03-03T{hora}:00",
+            "marcado",
+        )
+
+
+@pytest.mark.anyio
 async def test_cobrancas_de_horarios_diferentes_trazem_cada_uma_o_seu(cliente_mcp, agenda, relogio):
     """A junção casa cada cobrança com o seu agendamento, e não com o de outra."""
     manha = _marcar(agenda, hora=10)

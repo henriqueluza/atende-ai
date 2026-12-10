@@ -262,7 +262,7 @@ Vêm junto com a agenda: com catálogo de serviços, o servidor também exige `P
 | `cliente` | texto | `[A-Za-z0-9-]{1,64}` |
 | `agendamento` | texto | O `id` devolvido por `agendar` (`[A-Za-z0-9-]{1,64}`) |
 
-Saída: `{"cobranca": {"id", "agendamento", "servico", "valor_centavos", "pix_copia_e_cola", "situacao": "pendente", "inicio", "agendamento_situacao"}}`. Os dois últimos são do agendamento: o início (`AAAA-MM-DDTHH:MM` no fuso do negócio, como em `agendar`) e a situação atual dele (`marcado` ou `cancelado`).
+Saída: `{"cobranca": {"id", "agendamento", "servico", "valor_centavos", "pix_copia_e_cola", "situacao": "pendente", "inicio", "agendamento_situacao"}}`. Os dois últimos são do agendamento: o início (`AAAA-MM-DDTHH:MM` no fuso do negócio, como em `agendar`) e a situação dele, que aqui é sempre `marcado` (agendamento cancelado recebe "Agendamento não encontrado."). Em `consultar_cobrancas`, abaixo, ela também pode ser `cancelado`.
 
 - Só para agendamento do próprio cliente, marcado e com o horário ainda por vir. O de outro cliente, o cancelado e o que não existe recebem a mesma resposta: "Agendamento não encontrado.".
 - **Uma cobrança por agendamento.** Pedir de novo devolve a mesma cobrança, inclusive com dois pedidos ao mesmo tempo (a garantia é do banco: a linha do agendamento fica travada enquanto a cobrança é gerada, e um índice único não deixa existir duas ativas).

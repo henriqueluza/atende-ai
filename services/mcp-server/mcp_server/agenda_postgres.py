@@ -317,7 +317,9 @@ def _agendamento(linha: tuple) -> Agendamento:
 
 def _cobranca(linha: tuple) -> Cobranca:
     """Uma linha de _COBRANCA_ATIVA ou de _COBRANCAS_DO_CLIENTE."""
-    id, cliente, agendamento, servico, valor, pix, situacao, criada_em, inicio, marcado = linha
+    id, cliente, agendamento, servico, valor, pix, situacao, criada_em, inicio, do_agendamento = (
+        linha
+    )
     return Cobranca(
         id,
         cliente,
@@ -328,7 +330,7 @@ def _cobranca(linha: tuple) -> Cobranca:
         SituacaoDaCobranca(situacao),
         criada_em,
         inicio,
-        Situacao(marcado),
+        Situacao(do_agendamento),
     )
 
 
