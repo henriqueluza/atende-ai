@@ -288,7 +288,7 @@ Cada parte tem um README com mais detalhe: [core-api](services/core-api/README.m
 - O LLM falso reconhece poucos jeitos de pedir: "amanhã" e datas, não dias da semana; nome inteiro do serviço.
 - "Apagar meus dados" apaga a conversa, mas não libera os horários marcados nem apaga as cobranças (#55).
 - O aplicativo mostra "Situação do horário não informada" numa cobrança paga cujo horário foi cancelado: o servidor ainda não informa o horário de cada cobrança (#64).
-- Com uma cobrança na mensagem, o agente pode passar de 4 chamadas ao servidor MCP, porque as consultas que o código faz para montar a pergunta não entram na conta do limite.
+- Com uma cobrança na mensagem, o agente pode passar de 4 chamadas ao servidor MCP, porque as consultas que o código faz para montar a pergunta não entram na conta do limite (#68).
 - A janela do aplicativo (Electron) não foi conferida à mão nesta etapa: os dados foram conferidos pelo mesmo código do processo principal, num navegador.
 - Continuam valendo: embedder real não escolhido, WhatsApp nunca ligado numa conta real, dependências Python sem lock.
 
