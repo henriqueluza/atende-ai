@@ -115,6 +115,9 @@ async def conversar(ler=input, escrever=print) -> None:
     Vale o aviso de privacidade, o histórico, "atendente" e "apagar meus dados". As conversas
     ficam só na memória deste comando. "/arquivo caminho [legenda]" envia um arquivo da sua
     máquina como se fosse o cliente (PDF, JPG ou PNG), pelo mesmo caminho do WhatsApp.
+
+    Como no WhatsApp, as ações (agenda e cobrança) valem quando o servidor MCP as oferece, com
+    a mesma confirmação decidida por código. O que for marcado fica na agenda do servidor.
     """
     # Importados aqui porque estes módulos dependem deste (ErroDeUso, escolher_llm).
     from agent.atendimento import Atendimento
@@ -125,7 +128,9 @@ async def conversar(ler=input, escrever=print) -> None:
     canal = CanalFalso()
     buscar = buscar_no_mcp()
     regras = ler_regras(os.environ)
-    atendimento = Atendimento(ConversasMemoria(), canal, buscar, escolher_llm(), regras)
+    atendimento = Atendimento(
+        ConversasMemoria(), canal, buscar, escolher_llm(), regras, ferramentas=ferramentas_no_mcp()
+    )
     escrever("Escreva como se fosse um cliente no WhatsApp. Linha vazia ou Ctrl+D encerra.")
     numero = 0
     while True:
@@ -242,6 +247,10 @@ VARIAVEIS_DO_ENV = {
     "RETENCAO_DIAS",
     "TRANSFERIR_APOS",
     "LIMITE_POR_MINUTO",
+    "NEGOCIO_FUSO",
+    "CONFIRMACAO_MINUTOS",
+    "ARQUIVO_MAXIMO_MB",
+    "ARQUIVOS_POR_CONVERSA",
 }
 
 
@@ -264,10 +273,11 @@ def buscar_no_mcp(ambiente: Mapping[str, str] | None = None) -> Buscar:
 
 
 def ferramentas_no_mcp(ambiente: Mapping[str, str] | None = None) -> Ferramentas:
-    """As outras ferramentas do mesmo servidor MCP (agenda), para o atendimento do WhatsApp.
+    """As outras ferramentas do mesmo servidor MCP (agenda e cobrança), para o atendimento do
+    WhatsApp e para o `conversar`, que o simula no terminal.
 
-    O `ask`, o `conversar` e o /perguntas não usam: lá o atendente só busca e redige. O
-    serviço HTTP usa na rota da equipe com a agenda da conversa.
+    O `ask` e o /perguntas não usam: lá o atendente só busca e redige. O serviço HTTP usa na
+    rota da equipe com a agenda da conversa.
     """
     return ferramentas_por_mcp(*_mcp_do_ambiente(ambiente))
 

@@ -1,11 +1,15 @@
 import os
+import uuid
 
 import httpx
 import pytest
-from agent.atendente import Resposta
+from agenda_falsa import AgendaFalsa, servidor_com_agenda
+from agent.atendente import Resposta, busca_por_mcp, ferramentas_por_mcp
 from agent.cli import ErroDeUso, buscar_no_mcp, carregar_env, escolher_llm, formatar, ingerir, main
 from agent.cli import _core_api as cliente_do_core_api
 from agent.llm import Fonte, LLMClaude, LLMFalso
+
+ACOES = ("agendar", "cancelar_agendamento", "gerar_cobranca")
 
 
 def _core_api(responder):
@@ -91,6 +95,33 @@ def test_env_do_arquivo_nao_sobrescreve_o_que_ja_esta_no_terminal(tmp_path, monk
     assert "HTTPS_PROXY" not in os.environ  # variável fora da lista é ignorada
 
 
+def test_env_do_arquivo_leva_o_fuso_e_o_prazo_da_confirmacao_ao_conversar(tmp_path, monkeypatch):
+    # O `conversar` agenda de verdade: "amanhã" tem de sair no fuso do negócio, o mesmo que o
+    # docker compose entrega ao servidor MCP a partir do .env.
+    from agent.config import ler_regras
+
+    arquivo = tmp_path / ".env"
+    arquivo.write_text(
+        "NEGOCIO_FUSO=America/Manaus\nCONFIRMACAO_MINUTOS=3\n"
+        "ARQUIVO_MAXIMO_MB=5\nARQUIVOS_POR_CONVERSA=7\n"
+    )
+    for nome in (
+        "NEGOCIO_FUSO",
+        "CONFIRMACAO_MINUTOS",
+        "ARQUIVO_MAXIMO_MB",
+        "ARQUIVOS_POR_CONVERSA",
+    ):
+        monkeypatch.setenv(nome, "x")  # para o monkeypatch desfazer o que carregar_env puser
+        monkeypatch.delenv(nome)
+
+    carregar_env(arquivo)
+    regras = ler_regras(os.environ)
+
+    assert str(regras.fuso) == "America/Manaus"
+    assert regras.confirmacao_minutos == 3
+    assert (regras.arquivo_maximo_mb, regras.arquivos_por_conversa) == (5, 7)
+
+
 def test_saida_nao_repassa_codigos_de_controle_do_documento_ao_terminal():
     fonte = Fonte("texto\x1b[2Jlimpo\x07", "faq\x1b[31m.md", 0.5)
 
@@ -115,6 +146,7 @@ async def test_conversar_simula_o_whatsapp_no_terminal(monkeypatch):
         return [Fonte("## Horário\n\nAbrimos das 9h às 19h.", "faq.md", 0.6)]
 
     monkeypatch.setattr(cli, "buscar_no_mcp", lambda: buscar)
+    monkeypatch.setattr(cli, "ferramentas_no_mcp", lambda: None)  # servidor só com a busca
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
     falas = iter(["Que horas abrem?", "atendente", "oi?", ""])
     saida: list[str] = []
@@ -125,6 +157,42 @@ async def test_conversar_simula_o_whatsapp_no_terminal(monkeypatch):
     assert saida[2] == "atendente> Abrimos das 9h às 19h."
     assert "pessoa da equipe" in saida[3]
     assert saida[4] == "(sem resposta: a conversa está com a equipe)"
+
+
+@pytest.mark.anyio
+async def test_conversar_no_terminal_agenda_so_depois_do_sim(monkeypatch):
+    from agent import cli
+
+    agenda = AgendaFalsa()
+    servidor = servidor_com_agenda(agenda)
+    monkeypatch.setattr(cli, "buscar_no_mcp", lambda: busca_por_mcp(servidor))
+    monkeypatch.setattr(cli, "ferramentas_no_mcp", lambda: ferramentas_por_mcp(servidor))
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    falas = iter(
+        ["Quero agendar um corte masculino amanhã às 14h", "sim", "Quero pagar", "sim", ""]
+    )
+    saida: list[str] = []
+    feitas: list[list[str]] = []
+
+    def ler(_):
+        feitas.append([nome for nome, _ in agenda.chamadas if nome in ACOES])
+        return next(falas)
+
+    await cli.conversar(ler=ler, escrever=saida.append)
+
+    assert saida[2].startswith("atendente> Confirma Corte masculino em ")
+    assert saida[3].startswith("atendente> Pronto! Seu horário de Corte masculino ficou marcado")
+    assert saida[4].startswith(
+        "atendente> Posso gerar o Pix de R$ 45,00 para pagar Corte masculino"
+    )
+    assert saida[5].startswith("atendente> Pronto! Para pagar R$ 45,00, use este Pix copia e cola:")
+    # Antes de cada "sim" nada tinha sido feito: o modelo propõe, o código confirma.
+    assert feitas == [[], [], ["agendar"], ["agendar"], ["agendar", "gerar_cobranca"]]
+    # O cliente enviado ao servidor é o id da conversa (um UUID sorteado a cada execução do
+    # comando), nunca o telefone fixo do terminal: duas execuções não enxergam uma a outra.
+    clientes = {args["cliente"] for _, args in agenda.chamadas if "cliente" in args}
+    assert len(clientes) == 1 and "5500000000000" not in clientes
+    assert uuid.UUID(next(iter(clientes))).version == 4
 
 
 def test_ingest_e_avaliar_chamam_o_core_api_com_o_token_de_administracao():
