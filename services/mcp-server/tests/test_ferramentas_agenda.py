@@ -386,15 +386,18 @@ def test_configuracao_da_agenda_invalida_impede_o_servidor_de_subir(
 
 
 def test_com_catalogo_e_banco_as_ferramentas_aparecem(
-    ambiente_sem_agenda, url_da_agenda, como_atendente
+    ambiente_sem_agenda, url_da_agenda, como_atendente, segredo_do_pagamento
 ):
     ambiente_sem_agenda.setenv("SERVICOS_ARQUIVO", str(CATALOGO_DE_EXEMPLO))
     ambiente_sem_agenda.setenv("DATABASE_URL", url_da_agenda)
+    ambiente_sem_agenda.setenv("PAGAMENTO_SEGREDO", segredo_do_pagamento)
 
     with TestClient(criar_app(core_api=_sem_nucleo()), base_url="http://localhost") as cliente:
         resposta = cliente.post("/mcp", json=_rpc("tools/list"), headers=ACEITA | como_atendente)
 
-    assert {f["name"] for f in resposta.json()["result"]["tools"]} == FERRAMENTAS
+    # Com a agenda pelo ambiente, a cobrança vem junto.
+    nomes = {f["name"] for f in resposta.json()["result"]["tools"]}
+    assert nomes == FERRAMENTAS | {"gerar_cobranca", "consultar_cobrancas"}
 
 
 def test_sem_o_esquema_da_agenda_o_servidor_nao_sobe(ambiente_sem_agenda, url_postgres_limpo):

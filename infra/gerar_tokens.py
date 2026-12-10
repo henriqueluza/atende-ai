@@ -6,6 +6,10 @@ python infra/gerar_tokens.py --trocar   # sorteia tokens novos (depois: docker c
 Só escreve o que falta: token que já existe fica como está. O valor nunca é impresso.
 Se o .env ainda não existe, ele nasce como cópia do .env.example.
 
+O segredo da notificação de pagamento (PAGAMENTO_SEGREDO, ADR 0012) é sorteado como os
+tokens e trocado junto com eles no --trocar. Depois de trocá-lo, o provedor de pagamento
+precisa receber o novo.
+
 A senha do banco só é sorteada quando falta, e nem o --trocar mexe nela: o Postgres fixa
 a senha ao criar o volume, e uma senha nova no .env deixaria os serviços sem acesso aos dados.
 A senha do papel da agenda (o único acesso do servidor MCP ao banco, ADR 0012) segue o mesmo
@@ -19,7 +23,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-VARIAVEIS = ("CORE_API_TOKEN_ADMIN", "CORE_API_TOKEN_BUSCA", "MCP_SERVER_TOKEN", "AGENT_TOKEN")
+VARIAVEIS = (
+    "CORE_API_TOKEN_ADMIN",
+    "CORE_API_TOKEN_BUSCA",
+    "MCP_SERVER_TOKEN",
+    "AGENT_TOKEN",
+    "PAGAMENTO_SEGREDO",
+)
 TITULO = "# --- Tokens entre os serviços (gerados por infra/gerar_tokens.py) ---"
 
 

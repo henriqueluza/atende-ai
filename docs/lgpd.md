@@ -14,6 +14,7 @@ Este documento descreve o que o sistema faz com dados pessoais. Ele não substit
 | Registro de cada ação executada (o quê, quando, resultado) | tabela `mensagens`, como mensagem de sistema | A equipe vê o que o atendente fez em nome do cliente ([ADR 0012](adr/0012-acoes-pela-conversa.md)) |
 | Arquivos que o cliente envia (PDF, JPG, PNG): conteúdo, nome saneado, tipo, tamanho e data | tabela `arquivos_da_conversa` | A equipe vê o documento que o cliente mandou (receita, comprovante, exame) |
 | Horários marcados: id da conversa, serviço, início, fim e situação | tabela `agenda.agendamentos` (servidor MCP, que só alcança esse esquema) | Marcar, consultar e cancelar horários pela conversa ([ADR 0012](adr/0012-acoes-pela-conversa.md)). Não tem telefone nem texto: o cliente aparece só pelo id da conversa |
+| Cobranças dos agendamentos: id da conversa, agendamento, serviço, valor, código Pix, situação e datas (criada, paga, cancelada) | tabela `agenda.cobrancas` (servidor MCP, no mesmo esquema) | Gerar e consultar o Pix de um horário pela conversa (ADR 0012, itens 5 e 6). Não tem telefone, nome, CPF, dado bancário nem dado de cartão: o cliente aparece só pelo id da conversa. Quem pagou e de que conta fica com o provedor de pagamento, não aqui |
 
 O que **não** é guardado: nome do perfil, foto de perfil, áudio, vídeo, figurinha, localização ou arquivo de outro tipo. Mensagem que não é texto nem arquivo aceito é registrada só como "(mensagem que não é texto)".
 
@@ -65,6 +66,7 @@ Com os padrões (`fake`), nada sai da máquina além do WhatsApp.
 - **Entrada autenticada:** o webhook só processa o que vem assinado pela Meta.
 - **Documento interno não chega ao cliente:** o atendente continua enxergando o acervo só pelo servidor MCP, que fixa `visibilidade=publico`. Há teste de vazamento pelo caminho do WhatsApp.
 - **Ação só com o cliente certo:** nas ferramentas de agenda, o cliente é sempre o id da conversa, preenchido pelo código. O modelo não escolhe de quem é o horário, e um cliente só consulta e cancela os próprios ([ADR 0012](adr/0012-acoes-pela-conversa.md)). O servidor MCP recebe esse id, nunca o telefone.
+- **Cobrança sem dado de pagador:** o atendente gera um Pix, não recebe pagamento. Dado de cartão nunca passa pela conversa nem pelo servidor. A notificação do provedor traz só o id da cobrança, a situação e o valor; o servidor recusa qualquer campo a mais (nome, documento ou conta do pagador não têm onde entrar). O log da notificação tem só o tipo da recusa e o id da cobrança.
 - **Limite por cliente:** acima de `LIMITE_POR_MINUTO` mensagens por minuto, as mensagens são ignoradas e não são guardadas. A contagem fica só na memória do serviço, por um minuto.
 
 ## O que falta
@@ -72,6 +74,8 @@ Com os padrões (`fake`), nada sai da máquina além do WhatsApp.
 - **Sem login por pessoa nas rotas da equipe.** `/conversas` exige um token ([ADR 0011](adr/0011-autenticacao-entre-os-servicos.md)) e fica na porta 8002, presa em `127.0.0.1`. O token é um só para a equipe toda: quem lê o `.env` lê as conversas, e não há registro de quem leu ou respondeu. Precisa de login antes de qualquer uso fora de um computador só.
 - **Sem criptografia própria.** As mensagens e os arquivos ficam em claro no Postgres. A proteção em repouso depende do disco e do banco de quem hospeda.
 - **Horários marcados não são apagados com a conversa.** Nem o "apagar meus dados" nem o prazo de guarda removem as linhas de `agenda.agendamentos`. Depois que a conversa some, o horário fica ligado a um id que não aponta mais para telefone nenhum, mas continua guardado. Falta decidir o prazo de guarda da agenda e ligar a eliminação da conversa à dela.
+- **Cobranças também não são apagadas com a conversa**, pelo mesmo motivo dos horários (`agenda.cobrancas`). Registro de pagamento pode ter prazo de guarda próprio, por obrigação fiscal: decidir junto com o da agenda.
+- **O sistema não devolve dinheiro.** Cobrança paga continua paga quando o horário é cancelado, e um pagamento que chega depois do cancelamento também é registrado como pago. A devolução é feita pela equipe, fora do sistema. Falta mostrar essas cobranças no aplicativo (ADR 0012, item 6 da ordem de entrega).
 - **O backup do banco não é coberto** pela limpeza nem pelo "apagar meus dados".
 - **Sem registro de quem da equipe leu ou respondeu** cada conversa.
 - **Dado sensível escrito pelo cliente** (saúde, por exemplo) é guardado como qualquer mensagem e, com o Claude ligado, enviado à Anthropic.

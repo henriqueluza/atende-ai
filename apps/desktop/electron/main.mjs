@@ -45,6 +45,7 @@ const METODOS = new Set([
   'enviarMensagem',
   'devolverConversa',
   'excluirConversa',
+  'agendaDaConversa',
   'avaliacao',
   'rodarAvaliacao',
 ]);

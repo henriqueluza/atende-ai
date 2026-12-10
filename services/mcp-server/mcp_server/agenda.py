@@ -37,6 +37,38 @@ class Agendamento:
     situacao: Situacao
 
 
+class SituacaoDaCobranca(StrEnum):
+    PENDENTE = "pendente"
+    PAGA = "paga"
+    CANCELADA = "cancelada"
+
+
+@dataclass(frozen=True)
+class Cobranca:
+    id: str
+    cliente: str
+    agendamento: str
+    servico: str
+    valor_centavos: int  # o preço do catálogo quando a cobrança foi gerada; não muda depois
+    pix_copia_e_cola: str
+    situacao: SituacaoDaCobranca
+    criada_em: datetime
+
+
+class Notificado(StrEnum):
+    """O que uma notificação de pagamento fez. Só PAGA_AGORA muda alguma coisa."""
+
+    PAGA_AGORA = "paga_agora"
+    JA_PAGA = "ja_paga"
+    NAO_ENCONTRADA = "nao_encontrada"
+    VALOR_DIVERGENTE = "valor_divergente"
+
+
+# Monta a cobrança nova a partir do agendamento (já travado pelo armazém). Pode recusar com
+# ErroDaAgenda, e aí nada é gravado.
+CriarCobranca = Callable[[Agendamento], Cobranca]
+
+
 class ErroDaAgenda(Exception):
     """Erro que o cliente pode ler: a mensagem é uma frase pronta, sem detalhe interno."""
 
@@ -80,6 +112,31 @@ class ProvedorDeAgenda(Protocol):
 
     def cancelar(self, cliente: str, id: str, agora: datetime) -> Agendamento | None:
         """Cancela, só se for desse cliente e estiver marcado. None quando nada mudou."""
+        ...
+
+
+class ArmazemDeCobrancas(Protocol):
+    """Onde as cobranças ficam. Hoje é o mesmo provedor da agenda (memória ou Postgres): é ele
+    que cancela a cobrança pendente junto com o agendamento, na mesma operação."""
+
+    def cobrar(
+        self, cliente: str, agendamento: str, criar: CriarCobranca
+    ) -> tuple[Cobranca, bool] | None:
+        """A cobrança ativa (pendente ou paga) do agendamento, ou uma nova feita por `criar`.
+
+        O segundo valor diz se ela foi criada agora. None quando o agendamento não existe, é de
+        outro cliente ou está cancelado. Atômico: dois pedidos ao mesmo tempo geram uma só.
+        """
+        ...
+
+    def cobrancas_do_cliente(self, cliente: str, limite: int) -> list[Cobranca]:
+        """As cobranças do cliente, da mais recente para a mais antiga."""
+        ...
+
+    def registrar_pagamento(
+        self, cobranca: str, valor_centavos: int | None, agora: datetime
+    ) -> Notificado:
+        """Marca como paga. É o único caminho para "paga" e só a notificação o usa."""
         ...
 
 
@@ -226,6 +283,7 @@ class AgendaMemoria:
 
     def __init__(self) -> None:
         self._agendamentos: dict[str, Agendamento] = {}
+        self._cobrancas: dict[str, Cobranca] = {}
         self._trava = threading.Lock()
 
     def ocupados(self, de: datetime, ate: datetime) -> list[tuple[datetime, datetime]]:
@@ -286,4 +344,55 @@ class AgendaMemoria:
                 return None
             cancelado = replace(agendamento, situacao=Situacao.CANCELADO)
             self._agendamentos[id] = cancelado
+            # A cobrança pendente cai junto. A paga continua paga: o estorno é com a equipe.
+            for cobranca in list(self._cobrancas.values()):
+                if cobranca.agendamento == id and cobranca.situacao is SituacaoDaCobranca.PENDENTE:
+                    self._cobrancas[cobranca.id] = replace(
+                        cobranca, situacao=SituacaoDaCobranca.CANCELADA
+                    )
             return cancelado
+
+    def cobrar(
+        self, cliente: str, agendamento: str, criar: CriarCobranca
+    ) -> tuple[Cobranca, bool] | None:
+        with self._trava:
+            encontrado = self._agendamentos.get(agendamento)
+            if (
+                encontrado is None
+                or encontrado.cliente != cliente
+                or encontrado.situacao is not Situacao.MARCADO
+            ):
+                return None
+            ativa = next(
+                (
+                    c
+                    for c in self._cobrancas.values()
+                    if c.agendamento == agendamento
+                    and c.situacao is not SituacaoDaCobranca.CANCELADA
+                ),
+                None,
+            )
+            if ativa is not None:
+                return ativa, False
+            nova = criar(encontrado)
+            self._cobrancas[nova.id] = nova
+            return nova, True
+
+    def cobrancas_do_cliente(self, cliente: str, limite: int) -> list[Cobranca]:
+        with self._trava:
+            do_cliente = [c for c in self._cobrancas.values() if c.cliente == cliente]
+        return sorted(do_cliente, key=lambda c: c.criada_em, reverse=True)[:limite]
+
+    def registrar_pagamento(
+        self, cobranca: str, valor_centavos: int | None, agora: datetime
+    ) -> Notificado:
+        with self._trava:
+            encontrada = self._cobrancas.get(cobranca)
+            if encontrada is None:
+                return Notificado.NAO_ENCONTRADA
+            if valor_centavos is not None and valor_centavos != encontrada.valor_centavos:
+                return Notificado.VALOR_DIVERGENTE
+            if encontrada.situacao is SituacaoDaCobranca.PAGA:
+                return Notificado.JA_PAGA
+            self._cobrancas[cobranca] = replace(encontrada, situacao=SituacaoDaCobranca.PAGA)
+            return Notificado.PAGA_AGORA

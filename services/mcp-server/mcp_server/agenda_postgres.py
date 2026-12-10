@@ -21,9 +21,13 @@ from psycopg import errors
 from mcp_server.agenda import (
     AgendaIndisponivel,
     Agendamento,
+    Cobranca,
+    CriarCobranca,
     HorarioOcupado,
     LimiteAtingido,
+    Notificado,
     Situacao,
+    SituacaoDaCobranca,
 )
 
 log = logging.getLogger("mcp_server")
@@ -47,6 +51,25 @@ _ESQUEMA = [
             WHERE (situacao = 'marcado')
     )""",
     "CREATE INDEX IF NOT EXISTS agendamentos_cliente ON agenda.agendamentos (cliente, inicio)",
+    # Cobranças (ADR 0012, itens 5 e 6). Nenhum dado de cartão nem dado pessoal: o cliente é o
+    # mesmo identificador opaco da agenda. O valor é o do catálogo quando a cobrança nasceu.
+    """CREATE TABLE IF NOT EXISTS agenda.cobrancas (
+        id uuid PRIMARY KEY,
+        agendamento uuid NOT NULL REFERENCES agenda.agendamentos (id),
+        cliente text NOT NULL CHECK (cliente ~ '^[A-Za-z0-9-]{1,64}$'),
+        servico text NOT NULL,
+        valor_centavos integer NOT NULL CHECK (valor_centavos > 0),
+        pix_copia_e_cola text NOT NULL,
+        situacao text NOT NULL CHECK (situacao IN ('pendente', 'paga', 'cancelada')),
+        criada_em timestamptz NOT NULL,
+        paga_em timestamptz,
+        cancelada_em timestamptz
+    )""",
+    # Uma cobrança ativa (pendente ou paga) por agendamento: é o que sustenta a idempotência,
+    # mesmo que dois pedidos cheguem ao mesmo tempo.
+    """CREATE UNIQUE INDEX IF NOT EXISTS cobrancas_uma_ativa_por_agendamento
+        ON agenda.cobrancas (agendamento) WHERE situacao IN ('pendente', 'paga')""",
+    "CREATE INDEX IF NOT EXISTS cobrancas_cliente ON agenda.cobrancas (cliente, criada_em)",
 ]
 
 # As consultas são escritas por extenso, sem montar texto de SQL em tempo de execução.
@@ -90,6 +113,47 @@ WHERE id = %s AND cliente = %s AND situacao = 'marcado'
 RETURNING id::text, cliente, servico, inicio, fim, situacao
 """
 
+
+_CANCELAR_COBRANCA_PENDENTE = """
+UPDATE agenda.cobrancas SET situacao = 'cancelada', cancelada_em = %s
+WHERE agendamento = %s AND situacao = 'pendente'
+"""
+
+# A linha do agendamento fica travada até o fim da transação: dois pedidos de cobrança do mesmo
+# agendamento entram em fila, e um cancelamento ao mesmo tempo também espera.
+_AGENDAMENTO_PARA_COBRAR = """
+SELECT id::text, cliente, servico, inicio, fim, situacao FROM agenda.agendamentos
+WHERE id = %s AND cliente = %s
+FOR UPDATE
+"""
+
+_COBRANCA_ATIVA = """
+SELECT id::text, cliente, agendamento::text, servico, valor_centavos, pix_copia_e_cola, situacao,
+       criada_em
+FROM agenda.cobrancas
+WHERE agendamento = %s AND situacao IN ('pendente', 'paga')
+"""
+
+_NOVA_COBRANCA = """
+INSERT INTO agenda.cobrancas
+    (id, agendamento, cliente, servico, valor_centavos, pix_copia_e_cola, situacao, criada_em)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+"""
+
+_COBRANCAS_DO_CLIENTE = """
+SELECT id::text, cliente, agendamento::text, servico, valor_centavos, pix_copia_e_cola, situacao,
+       criada_em
+FROM agenda.cobrancas
+WHERE cliente = %s
+ORDER BY criada_em DESC
+LIMIT %s
+"""
+
+_COBRANCA_PARA_PAGAR = """
+SELECT valor_centavos, situacao FROM agenda.cobrancas WHERE id = %s FOR UPDATE
+"""
+
+_PAGAR = "UPDATE agenda.cobrancas SET situacao = 'paga', paga_em = %s WHERE id = %s"
 
 _ESQUEMA_EXISTE = "SELECT to_regnamespace('agenda') IS NOT NULL"
 _SUPERUSUARIO = "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
@@ -174,7 +238,63 @@ class AgendaPostgres:
             return None
         with self._conexao() as conexao:
             linha = conexao.execute(_CANCELAR, (agora, id_do_banco, cliente)).fetchone()
+            if linha:
+                # Na mesma transação: a cobrança pendente cai junto. A paga continua paga.
+                conexao.execute(_CANCELAR_COBRANCA_PENDENTE, (agora, id_do_banco))
         return _agendamento(linha) if linha else None
+
+    def cobrar(
+        self, cliente: str, agendamento: str, criar: CriarCobranca
+    ) -> tuple[Cobranca, bool] | None:
+        id_do_banco = _como_uuid(agendamento)
+        if id_do_banco is None:
+            return None
+        with self._conexao() as conexao:
+            linha = conexao.execute(_AGENDAMENTO_PARA_COBRAR, (id_do_banco, cliente)).fetchone()
+            if linha is None or linha[5] != Situacao.MARCADO.value:
+                return None
+            ativa = conexao.execute(_COBRANCA_ATIVA, (id_do_banco,)).fetchone()
+            if ativa:
+                return _cobranca(ativa), False
+            # ErroDaAgenda vindo daqui (preço zero, teto) desfaz a transação: nada é gravado.
+            nova = criar(_agendamento(linha))
+            conexao.execute(
+                _NOVA_COBRANCA,
+                (
+                    uuid.UUID(nova.id),
+                    id_do_banco,
+                    nova.cliente,
+                    nova.servico,
+                    nova.valor_centavos,
+                    nova.pix_copia_e_cola,
+                    nova.situacao.value,
+                    nova.criada_em,
+                ),
+            )
+        return nova, True
+
+    def cobrancas_do_cliente(self, cliente: str, limite: int) -> list[Cobranca]:
+        with self._conexao() as conexao:
+            linhas = conexao.execute(_COBRANCAS_DO_CLIENTE, (cliente, limite)).fetchall()
+        return [_cobranca(linha) for linha in linhas]
+
+    def registrar_pagamento(
+        self, cobranca: str, valor_centavos: int | None, agora: datetime
+    ) -> Notificado:
+        id_do_banco = _como_uuid(cobranca)
+        if id_do_banco is None:
+            return Notificado.NAO_ENCONTRADA
+        with self._conexao() as conexao:
+            linha = conexao.execute(_COBRANCA_PARA_PAGAR, (id_do_banco,)).fetchone()
+            if linha is None:
+                return Notificado.NAO_ENCONTRADA
+            valor, situacao = linha
+            if valor_centavos is not None and valor_centavos != valor:
+                return Notificado.VALOR_DIVERGENTE
+            if situacao == SituacaoDaCobranca.PAGA.value:
+                return Notificado.JA_PAGA
+            conexao.execute(_PAGAR, (agora, id_do_banco))
+        return Notificado.PAGA_AGORA
 
     @contextmanager
     def _conexao(self) -> Iterator[psycopg.Connection]:
@@ -189,6 +309,13 @@ class AgendaPostgres:
 def _agendamento(linha: tuple) -> Agendamento:
     id, cliente, servico, inicio, fim, situacao = linha
     return Agendamento(id, cliente, servico, inicio, fim, Situacao(situacao))
+
+
+def _cobranca(linha: tuple) -> Cobranca:
+    id, cliente, agendamento, servico, valor, pix, situacao, criada_em = linha
+    return Cobranca(
+        id, cliente, agendamento, servico, valor, pix, SituacaoDaCobranca(situacao), criada_em
+    )
 
 
 def _como_uuid(texto: str) -> uuid.UUID | None:

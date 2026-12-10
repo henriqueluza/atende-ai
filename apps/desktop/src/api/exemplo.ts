@@ -5,6 +5,7 @@
 import { ehTexto, formatoDe } from './formatos';
 import {
   ErroDoServidor,
+  type AgendaDaConversa,
   type ArquivoDaConversa,
   type Avaliacao,
   type Conversa,
@@ -177,6 +178,64 @@ function conversasIniciais(agora: number): Conversa[] {
   ];
 }
 
+/**
+ * "AAAA-MM-DDTHH:MM" do próximo dia da semana pedido (0 = domingo), como o servidor MCP devolve.
+ * Com `semanas` negativo, o da semana anterior: um horário que já passou.
+ */
+function proximo(agora: number, diaDaSemana: number, hora: number, minuto = 0, semanas = 0): string {
+  const dia = new Date(agora);
+  dia.setDate(dia.getDate() + (((diaDaSemana - dia.getDay() + 7) % 7) || 7) + 7 * semanas);
+  const dois = (n: number) => String(n).padStart(2, '0');
+  return `${dia.getFullYear()}-${dois(dia.getMonth() + 1)}-${dois(dia.getDate())}T${dois(hora)}:${dois(minuto)}`;
+}
+
+/**
+ * Horários e cobranças do salão, por conversa, como o servidor manda: a lista de horários só traz
+ * os futuros e marcados; o horário cancelado ou que já passou só aparece pela cobrança (com o
+ * início e a situação dele). Uma conversa com horário marcado e cobrança pendente (e uma cobrança
+ * paga de um horário que já passou), uma com cobrança paga e uma com o horário cancelado depois
+ * de pago (a equipe precisa devolver). As outras não têm nada: a tela não mostra seção nenhuma.
+ */
+function agendasIniciais(agora: number): Record<string, AgendaDaConversa> {
+  const conversa = (numero: number) => `00000000-0000-4000-9000-${String(numero).padStart(12, '0')}`;
+  const horario = (numero: number) => `00000000-0000-4000-b000-${String(numero).padStart(12, '0')}`;
+  const cobranca = (numero: number) => `00000000-0000-4000-c000-${String(numero).padStart(12, '0')}`;
+  const SABADO = 6;
+  const QUARTA = 3;
+  const SEXTA = 5;
+  const coloracao = proximo(agora, SABADO, 10);
+  const mecha = proximo(agora, QUARTA, 9, 30);
+  const escovaPassada = proximo(agora, SABADO, 14, 0, -2);
+  const corteCancelado = proximo(agora, SEXTA, 15);
+  return {
+    // A cliente da coloração de sábado: o sinal já foi pago.
+    [conversa(1)]: {
+      disponivel: true,
+      agendamentos: [{ id: horario(1), servico: 'Coloração', inicio: coloracao, fim: proximo(agora, SABADO, 12), situacao: 'marcado' }],
+      cobrancas: [
+        { id: cobranca(1), agendamento: horario(1), servico: 'Coloração', valorCentavos: 16_000, situacao: 'paga', inicio: coloracao, agendamentoSituacao: 'marcado' },
+      ],
+    },
+    // O teste de mecha sem amônia, marcado pela equipe e ainda não pago; e a escova de duas semanas atrás, paga.
+    [conversa(3)]: {
+      disponivel: true,
+      agendamentos: [{ id: horario(2), servico: 'Teste de mecha', inicio: mecha, fim: proximo(agora, QUARTA, 10), situacao: 'marcado' }],
+      cobrancas: [
+        { id: cobranca(2), agendamento: horario(2), servico: 'Teste de mecha', valorCentavos: 2_500, situacao: 'pendente', inicio: mecha, agendamentoSituacao: 'marcado' },
+        { id: cobranca(4), agendamento: horario(4), servico: 'Escova', valorCentavos: 5_000, situacao: 'paga', inicio: escovaPassada, agendamentoSituacao: 'marcado' },
+      ],
+    },
+    // Pagou o corte e depois cancelou: o horário saiu da lista e o dinheiro precisa ser devolvido.
+    [conversa(5)]: {
+      disponivel: true,
+      agendamentos: [],
+      cobrancas: [
+        { id: cobranca(3), agendamento: horario(3), servico: 'Corte feminino', valorCentavos: 8_000, situacao: 'paga', inicio: corteCancelado, agendamentoSituacao: 'cancelado' },
+      ],
+    },
+  };
+}
+
 const resumoDe = (c: Conversa): ResumoDaConversa => {
   const ultima = c.mensagens.at(-1);
   return {
@@ -332,6 +391,7 @@ const AVALIACAO: Avaliacao = (() => {
 export function criarServidorDeExemplo(espera = 380, agora: () => number = Date.now): Servidor {
   let acervo = acervoInicial();
   let conversas = conversasIniciais(agora());
+  const agendas = agendasIniciais(agora());
   const conversa = (id: string) => {
     const encontrada = conversas.find((c) => c.id === id);
     if (!encontrada) throw new ErroDoServidor('recusado', 'Conversa não encontrada.');
@@ -484,6 +544,7 @@ export function criarServidorDeExemplo(espera = 380, agora: () => number = Date.
       await pausa();
       conversa(id);
       conversas = conversas.filter((c) => c.id !== id);
+      delete agendas[id];
     },
 
     async salvarArquivo(id, arquivo) {
@@ -493,6 +554,18 @@ export function criarServidorDeExemplo(espera = 380, agora: () => number = Date.
       }
       // Não há conteúdo de verdade para gravar: a tela diz que é um arquivo de exemplo.
       return { situacao: 'exemplo' };
+    },
+
+    async agendaDaConversa(id) {
+      await pausa();
+      conversa(id);
+      const agenda = Object.hasOwn(agendas, id) ? agendas[id] : undefined;
+      if (!agenda) return { disponivel: true, agendamentos: [], cobrancas: [] };
+      return {
+        disponivel: true,
+        agendamentos: agenda.agendamentos.map((h) => ({ ...h })),
+        cobrancas: agenda.cobrancas.map((c) => ({ ...c })),
+      };
     },
 
     async avaliacao() {

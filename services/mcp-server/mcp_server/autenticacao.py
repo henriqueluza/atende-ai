@@ -35,9 +35,13 @@ def token_do_ambiente(variavel: str, ambiente: Mapping[str, str] | None = None) 
 class Autenticacao:
     """Confere o token antes de qualquer rota do servidor, inclusive antes de ler o corpo."""
 
-    def __init__(self, app: ASGIApp, token: str) -> None:
+    def __init__(
+        self, app: ASGIApp, token: str, abertas: frozenset[str] = SEM_AUTENTICACAO
+    ) -> None:
+        """`abertas`: os caminhos exatos que dispensam o token. Por padrão, só /health."""
         self.app = app
         self.token = token.encode()
+        self.abertas = abertas
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -50,7 +54,7 @@ class Autenticacao:
             return
         # O caminho exatamente como o roteador vai ler (não o da URL remontada com o Host).
         caminho: str = scope["path"]
-        if caminho in SEM_AUTENTICACAO or self._confere(Request(scope)):
+        if caminho in self.abertas or self._confere(Request(scope)):
             await self.app(scope, receive, send)
             return
         # Só método e caminho, com %r: nada de corpo (a pergunta do cliente) nem de token.
