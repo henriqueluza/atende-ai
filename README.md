@@ -288,7 +288,7 @@ Cada parte tem um README com mais detalhe: [core-api](services/core-api/README.m
 **Limitações conhecidas / próximo passo**
 - **Agenda e pagamento são falsos.** Nenhum provedor real foi ligado: o Pix gerado não é pagável e o pagamento só acontece com `simular_pagamento`. Ligar um provedor de cada é o próximo passo, e pede conta em cada um.
 - **O atendente não devolve dinheiro.** Cancelar um horário pago só avisa a equipe, que combina a devolução por fora.
-- **O Claude nunca rodou com chave real** neste fluxo. O laço de ferramentas foi testado com um cliente simulado, e a avaliação das ações rodou só com o LLM falso e com o adversário.
+- O Claude já rodou com chave real, num teste feito à mão em 2026-12-10. A avaliação das ações no CI continua rodando só com o LLM falso e com o adversário, sem chave.
 - O LLM falso reconhece poucos jeitos de pedir: "amanhã" e datas, não dias da semana; nome inteiro do serviço.
 - "Apagar meus dados" apaga a conversa, mas não libera os horários marcados nem apaga as cobranças (#55).
 - O aplicativo mostra "Situação do horário não informada" numa cobrança paga cujo horário foi cancelado: o servidor ainda não informa o horário de cada cobrança (#64).
